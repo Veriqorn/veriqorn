@@ -15,5 +15,8 @@ test/test-results/
 .veriqorn-rust-cargo-home/
 .veriqorn-rust-results-parity-*/
 backend-rust/target/
-# Raw benchmark output; the reviewed copies live with the measurement records
-backend/bench/results/
+# Raw benchmark output; the reviewed copies live with the measurement records.
+# The route inventory is the frozen public contract that report-api-surface.ts
+# checks against, so it stays in the repository.
+backend/bench/results/*
+!backend/bench/results/community-http-route-inventory-*.json

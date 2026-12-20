@@ -1,0 +1,638 @@
+{
+  "scope": "Community gateway route registration with test services and no extension modules",
+  "count": 156,
+  "counts": {
+    "DELETE": 14,
+    "GET": 67,
+    "PATCH": 1,
+    "POST": 63,
+    "PUT": 10,
+    "WS": 1
+  },
+  "routes": [
+    {
+      "method": "DELETE",
+      "path": "/api/v1/auth/session"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/chat/conversations/:id"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/chat/messages/:messageId"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/me/api-keys/:id"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/profile/api-keys/:id"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:projectId"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:projectId/dashboards/:dashboardId"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:projectId/members/:userId"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:projectId/memberships/:userId"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/settings/:key"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/users/:id"
+    },
+    {
+      "method": "DELETE",
+      "path": "/chat/conversations/:id"
+    },
+    {
+      "method": "DELETE",
+      "path": "/profile/api-keys/:id"
+    },
+    {
+      "method": "DELETE",
+      "path": "/settings/:key"
+    },
+    {
+      "method": "GET",
+      "path": "/ai-analysis/capabilities"
+    },
+    {
+      "method": "GET",
+      "path": "/ai-analysis/connectors/types"
+    },
+    {
+      "method": "GET",
+      "path": "/ai-analysis/failures/stored/:resultId"
+    },
+    {
+      "method": "GET",
+      "path": "/ai-analysis/index/catalog"
+    },
+    {
+      "method": "GET",
+      "path": "/ai-analysis/retrieve/diagnostics"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/auto-index/status"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/capabilities"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/failure-analyses/by-result/:resultId"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/license-activation-request"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/session"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/chat/conversations"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/chat/conversations/:id"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/chat/conversations/:id/messages"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/edition/"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/edition/extensions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/edition/license-activation-request"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/mcp/sse"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/me"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/me/api-keys"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/notifications/contract"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/platform-update/status"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/profile"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/profile/"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/profile/api-keys"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/dashboard-metrics"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/dashboard-metrics/meta"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/dashboard/meta"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/dashboard/metrics"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/dashboards/"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/members"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/memberships"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/notification-deliveries"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/notification-rules"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/reruns/:rerunJobId"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/results/runs/:runId"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/results/runs/:runId/attachments/:attachmentId"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/runs/"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/runs/:runId"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/runs/:runId/attachments/:attachmentId"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/runs/:runId/results"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/test-case-ids"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:projectId/test-coverage/summary"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/access/users"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/contract"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/public/traces/:token"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/results/traces/:token"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/settings/:key"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/settings/branding/logo"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/system/storage/"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/test-results/traces/:token"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/users/"
+    },
+    {
+      "method": "GET",
+      "path": "/chat/conversations"
+    },
+    {
+      "method": "GET",
+      "path": "/chat/conversations/:id"
+    },
+    {
+      "method": "GET",
+      "path": "/chat/conversations/:id/messages"
+    },
+    {
+      "method": "GET",
+      "path": "/healthz"
+    },
+    {
+      "method": "GET",
+      "path": "/mcp/sse"
+    },
+    {
+      "method": "GET",
+      "path": "/playwright-trace-viewer"
+    },
+    {
+      "method": "GET",
+      "path": "/playwright-trace-viewer/:file"
+    },
+    {
+      "method": "GET",
+      "path": "/playwright-trace-viewer/assets/:file"
+    },
+    {
+      "method": "GET",
+      "path": "/profile"
+    },
+    {
+      "method": "GET",
+      "path": "/profile/api-keys"
+    },
+    {
+      "method": "GET",
+      "path": "/settings/:key"
+    },
+    {
+      "method": "GET",
+      "path": "/settings/logo"
+    },
+    {
+      "method": "GET",
+      "path": "/test-results/run/:runId"
+    },
+    {
+      "method": "GET",
+      "path": "/test-results/run/:runId/attachments/:attachmentId"
+    },
+    {
+      "method": "GET",
+      "path": "/test-results/traces/:token"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/projects/:projectId"
+    },
+    {
+      "method": "POST",
+      "path": "/ai-analysis/connectors/test"
+    },
+    {
+      "method": "POST",
+      "path": "/ai-analysis/failures/analyze"
+    },
+    {
+      "method": "POST",
+      "path": "/ai-analysis/index/repositories"
+    },
+    {
+      "method": "POST",
+      "path": "/ai-analysis/llm/test-connection"
+    },
+    {
+      "method": "POST",
+      "path": "/ai-analysis/repositories/test-connection"
+    },
+    {
+      "method": "POST",
+      "path": "/ai-analysis/retrieve/benchmark"
+    },
+    {
+      "method": "POST",
+      "path": "/ai-analysis/retrieve/evidence"
+    },
+    {
+      "method": "POST",
+      "path": "/allure-import/import"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/auto-index/jobs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/failure-analyses"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/license-activations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/login"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/logout"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/session"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/chat/conversations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/chat/conversations/:id/message-streams"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/chat/conversations/:id/messages"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/edition/license-activations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/mcp/messages"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/me"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/me/api-keys"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/me/password"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/platform-update/jobs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/profile/api-keys"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/dashboards/"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/imports/allure-jobs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/imports/allure/batch-files"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/imports/allure/ci-zip"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/imports/allure/files"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/imports/allure/path"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/members"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/memberships"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/notification-rules/test-delivery"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/reruns/:rerunJobId/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/reruns/:rerunJobId/status"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/runs/"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/runs/:runId/complete"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/runs/:runId/rerun"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/test-case-ids/reservations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:projectId/test-coverage/recommendation-jobs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/settings/:key"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/system/storage/connections"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/system/storage/connections/:id/activate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/system/storage/connections/:id/check"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/users/"
+    },
+    {
+      "method": "POST",
+      "path": "/auth/login"
+    },
+    {
+      "method": "POST",
+      "path": "/auth/logout"
+    },
+    {
+      "method": "POST",
+      "path": "/chat/conversations"
+    },
+    {
+      "method": "POST",
+      "path": "/chat/conversations/:id/messages"
+    },
+    {
+      "method": "POST",
+      "path": "/chat/conversations/:id/messages/stream"
+    },
+    {
+      "method": "POST",
+      "path": "/mcp/message"
+    },
+    {
+      "method": "POST",
+      "path": "/profile/api-keys"
+    },
+    {
+      "method": "POST",
+      "path": "/settings/:key"
+    },
+    {
+      "method": "POST",
+      "path": "/upload/allure-results"
+    },
+    {
+      "method": "POST",
+      "path": "/upload/allure-results-from-path"
+    },
+    {
+      "method": "POST",
+      "path": "/upload/allure-results-multiple"
+    },
+    {
+      "method": "POST",
+      "path": "/upload/ci/allure-results"
+    },
+    {
+      "method": "POST",
+      "path": "/webhooks/azure-devops"
+    },
+    {
+      "method": "POST",
+      "path": "/webhooks/bitbucket"
+    },
+    {
+      "method": "POST",
+      "path": "/webhooks/generic"
+    },
+    {
+      "method": "POST",
+      "path": "/webhooks/github"
+    },
+    {
+      "method": "POST",
+      "path": "/webhooks/gitlab"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/chat/conversations/:id/title"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/me"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/profile"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/profile/"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/:projectId/dashboards/:dashboardId"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/:projectId/notification-rules"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/settings/:key"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/settings/branding/logo"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/users/:id"
+    },
+    {
+      "method": "PUT",
+      "path": "/profile"
+    },
+    {
+      "method": "WS",
+      "path": "/ws"
+    }
+  ]
+}
