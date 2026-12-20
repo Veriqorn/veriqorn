@@ -46,3 +46,24 @@ restoration results for the candidate's image digests.
 
 Linux image build and startup require verification on a Linux builder before this
 overlay can be used to evaluate a release.
+
+## Restarts and the silent fallback
+
+Compose restarts the reader together with the backend, because its `depends_on`
+entry sets `restart: true` and it shares the backend network namespace. The
+backend becoming healthy therefore does not mean the reader is reachable yet,
+and Core answers from its own query whenever a read gate is on but the reader
+does not return a validated snapshot. The call also has a 500 ms timeout and the
+reader admits 8 concurrent reads, answering `503` beyond that; each of those
+paths falls back the same silent way.
+
+That fallback is the intended rollback behaviour, not a fault, but it means a
+measurement or an acceptance check can credit the reader for requests Bun
+actually served. Verify which path served a request rather than assuming: the
+reader uses its own read-only role, so with `pg_stat_statements` enabled the
+statement counts per role separate the two engines exactly. A measured window
+should show the reader issuing two statements per request, the attachment-table
+probe and the snapshot query, and none at all while the gate is off.
+
+When measuring, wait for the reader itself after every restart, not only for the
+backend.
