@@ -1,6 +1,7 @@
 {
   "name": "@veriqorn/extension-sdk",
   "version": "0.2.40",
+  "license": "Apache-2.0",
   "private": false,
   "type": "module",
   "main": "./dist/index.js",
