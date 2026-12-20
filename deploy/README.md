@@ -7,12 +7,13 @@ Full Quick Start: <https://veriqorn.vercel.app/docs/quick-start-installation>
 For Enterprise deployment and activation, see
 <https://veriqorn.vercel.app/docs/ai-pro-license>.
 
-This directory contains deployment-facing files for the Community repository:
-- `docker-compose.yml`
-- `.env.example`
+This directory is the single source of installation assets and instructions:
+- `docker-compose.yml` and `.env.example`
+- overlays: `compose.enterprise.yml`, `compose.s3.yml`, `compose.self-hosted.yml`, `compose.rust-migration.yml`
 - installation and update notes for running Veriqorn from prebuilt Docker images in GHCR
+- [self-hosted release candidate](SELF-HOSTED-CANDIDATE.md) and [Rust migration candidate](RUST-MIGRATION.md) procedures
 
-Application source code is not included in this repository.
+Application source code lives in the repository root, not in this directory.
 
 ## Quick Start
 

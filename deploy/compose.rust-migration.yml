@@ -1,0 +1,75 @@
+# Opt-in migration candidate. Apply after the Community base and, when used,
+# the Enterprise overlay. This wiring assumes an isolated test installation.
+services:
+  postgres:
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/veriqorn/postgres-server.crt
+      - -c
+      - ssl_key_file=/run/veriqorn/postgres-server.key
+    volumes:
+      - type: bind
+        source: ${RUST_POSTGRES_SERVER_CERT:?Set the certificate file for the PostgreSQL service}
+        target: /run/veriqorn/postgres-server.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${RUST_POSTGRES_SERVER_KEY:?Set the private key file for the PostgreSQL service}
+        target: /run/veriqorn/postgres-server.key
+        read_only: true
+        bind:
+          create_host_path: false
+
+  backend:
+    environment:
+      RUST_RUNS_URL: http://127.0.0.1:7801
+      RUST_RUNS_TOKEN: ${RUST_RUNS_TOKEN:?Set the private token shared by the two backend processes}
+      RUST_WRITES_ENABLED: "false"
+      RUST_ALLURE_RESULTS_ENABLED: "false"
+      RUST_ALLURE_STEPS_ENABLED: "false"
+      RUST_ALLURE_ATTACHMENT_REFERENCES_ENABLED: "false"
+      RUST_ALLURE_OBJECT_METADATA_ENABLED: "false"
+      RUST_ALLURE_INLINE_CONTENT_ENABLED: "false"
+      RUST_ALLURE_RESULT_ATTACHMENTS_ENABLED: "false"
+      RUST_ALLURE_MERGE_DELETE_ENABLED: "false"
+      RUST_RUN_ATTACHMENT_READS_ENABLED: "false"
+      RUST_AI_FAILURE_SYNTHESIS_ENABLED: "false"
+      RUST_AI_FAILURE_REPLY_ENABLED: "false"
+      RUST_AI_RESULT_READS_ENABLED: "false"
+      RUST_AI_RESULT_WRITES_ENABLED: "false"
+      RUST_AUTH_SESSION_READS_ENABLED: "false"
+      RUST_AUTH_API_KEY_READS_ENABLED: "false"
+      RUST_AUTH_API_KEY_TOUCHES_ENABLED: "false"
+      RUST_PROJECT_ACCESS_READS_ENABLED: "false"
+      RUST_PROJECT_MEMBERSHIP_WRITES_ENABLED: "false"
+      RUST_API_KEY_WRITES_ENABLED: "false"
+      RUST_ACCOUNT_WRITES_ENABLED: "false"
+      RUST_AUTH_JWT_ENABLED: "false"
+      RUST_ALLURE_SCALARS_ENABLED: "false"
+      RUST_NOTIFICATION_MESSAGE_ENABLED: "false"
+
+  rust-migration:
+    image: ${VERIQORN_RUST_MIGRATION_IMAGE:?Set the local Rust candidate image reference}
+    network_mode: service:backend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+        restart: true
+      postgres:
+        condition: service_healthy
+    environment:
+      RUST_RUNS_TOKEN: ${RUST_RUNS_TOKEN:?Set the private token shared by the two backend processes}
+      RUST_READONLY_DATABASE_URL: ${RUST_READONLY_DATABASE_URL:?Set the read-only PostgreSQL URL with sslmode=require}
+      RUST_POSTGRES_CA_FILE: /run/veriqorn/postgres-trust.pem
+    volumes:
+      - type: bind
+        source: ${RUST_POSTGRES_CA_FILE:?Set the CA file used to verify PostgreSQL}
+        target: /run/veriqorn/postgres-trust.pem
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,37 @@
+# Local release candidate. Apply after docker-compose.yml without the Enterprise overlay.
+services:
+  frontend:
+    image: ${SELF_HOSTED_FRONTEND_IMAGE:?Set the verified local frontend image reference}
+    pull_policy: never
+
+  backend:
+    image: ${SELF_HOSTED_BACKEND_IMAGE:?Set the verified local backend image with bundled capabilities}
+    pull_policy: never
+    environment:
+      # External processing stays off until the operator chooses it: unlike the
+      # base file this does not fall back to a public provider host. Add the
+      # host of a local model (or of a chosen provider) explicitly.
+      OUTBOUND_ALLOWED_HOSTS: ${OUTBOUND_ALLOWED_HOSTS:-}
+      OUTBOUND_PRIVATE_ALLOWED_ORIGINS: ${SELF_HOSTED_LOCAL_AI_ORIGIN:-}
+      PLATFORM_UPDATE_AGENT_URL: ""
+      PLATFORM_UPDATE_AGENT_TOKEN: ""
+      VERIQORN_REQUIRE_ENCRYPTED_INSTALLATION_IDENTITY: ${VERIQORN_REQUIRE_ENCRYPTED_INSTALLATION_IDENTITY:-false}
+      VERIQORN_INSTALLATION_KEY_ENCRYPTION_KEY: ${VERIQORN_INSTALLATION_KEY_ENCRYPTION_KEY:-}
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+
+  postgres:
+    image: ${SELF_HOSTED_POSTGRES_IMAGE:?Set the verified local TimescaleDB image reference}
+    pull_policy: never
+
+  minio:
+    image: ${SELF_HOSTED_MINIO_IMAGE:?Set the verified local MinIO image reference}
+    pull_policy: never
+
+  minio-init:
+    image: ${SELF_HOSTED_MINIO_CLIENT_IMAGE:?Set the verified local MinIO client image reference}
+    pull_policy: never
+
+  update-agent:
+    profiles: ["updates"]
