@@ -10,6 +10,26 @@ const DEFAULT_PROJECT_ID = "default";
 const DEFAULT_PROJECT_NAME = "Default Project";
 const DEFAULT_PROJECT_KEY = "default";
 const DEFAULT_PROJECT_DESCRIPTION = "System default project for legacy and shared data";
+// Synchronization represents the historical entity schema only. Later SQL-only
+// migrations must run instead of being silently recorded as already applied.
+const SYNCHRONIZED_BASELINE_BEFORE = 1764200000000;
+// Fixed historical Core migrations only. Extension migrations must never be
+// recorded as executed just because entity synchronization succeeded.
+const SYNCHRONIZED_CORE_MIGRATIONS = new Set([
+  "UpdateAllureRunStatus1703520000001", "AddInitialUser1703520000002", "DropUsersTable1703520000003",
+  "UpdateTestResultUuid1708150000000", "InitialSchema1709123456789", "AddTestExecutionFields1709123456790",
+  "AddTestExecutionIndexes1709123456791", "AddAvatarToUser1739335044434", "CreateSettingsTable1739335044435",
+  "UpdateTestRunSchema1746646612000", "DropUnusedTables1746669000000", "FixTestStepForeignKey1746669600000",
+  "FixTestStepRelationship1746669700000", "RenameTablesToBeSingular1746669800000", "RemovePluralTables1746670000000",
+  "AddTestStepTable1746724521343", "AddTestStepAttachment1746724600000", "CreateNotificationDeliveryTable1761775000000",
+  "AddProjectScopeMigration1762400000000", "AddTestResultLabels1762501000000", "CreateTestRerunJobTables1762600000000",
+  "AddCompositePerformanceIndexes1762700000000", "CreateAiAnalysisResultTable1762800000000",
+  "CreateAiAnalysisChatMessageTable1762900000000", "CreateChatTables1763000000000", "CreateApiKeyTable1763100000000",
+  "CreateKbArticleTable1763200000000", "AddKbViewerRole1763300000000", "AddHybridAttachmentStorage1763400000000",
+  "AddUserSessionVersion1763500000000", "ScopeKbArticlesToProjects1763600000000", "CreateTestCaseIdRegistry1763700000000",
+  "AddAttachmentStorageConnection1763800000000", "CreateAiIndexJobShadowState1763900000000",
+  "CreateAiIndexJobQueue1764000000000", "CreateAiIndexJobTerminal1764100000000",
+]);
 
 const listPublicTables = async (dataSource: DataSource): Promise<string[]> => {
   const rows = await dataSource.query(`
@@ -47,7 +67,16 @@ const baselineCurrentMigrations = async (dataSource: DataSource): Promise<void> 
 
   const executor = new MigrationExecutor(dataSource);
   for (const migration of await executor.getPendingMigrations()) {
-    await executor.insertMigration(migration);
+    if (migration.timestamp < SYNCHRONIZED_BASELINE_BEFORE && SYNCHRONIZED_CORE_MIGRATIONS.has(migration.name)) {
+      await executor.insertMigration(migration);
+    }
+  }
+};
+
+const requireSchemaRepairApplied = async (dataSource: DataSource): Promise<void> => {
+  const pending = await new MigrationExecutor(dataSource).getPendingMigrations();
+  if (pending.some((migration) => migration.name === "RepairBundledSchema1764200000000")) {
+    throw new Error("RepairBundledSchema1764200000000 is pending; enable BACKEND_RUN_MIGRATIONS or apply migrations before starting");
   }
 };
 
@@ -145,6 +174,11 @@ export const prepareDatabase = async (
     await dataSource.synchronize();
     await baselineCurrentMigrations(dataSource);
     await ensureBootstrapSeedData(dataSource, config);
+    if (config.runMigrations) {
+      await new MigrationExecutor(dataSource).executePendingMigrations();
+    } else {
+      await requireSchemaRepairApplied(dataSource);
+    }
     return "bootstrapped";
   }
 
@@ -155,6 +189,7 @@ export const prepareDatabase = async (
     return "migrated";
   }
 
+  await requireSchemaRepairApplied(dataSource);
   await ensureBootstrapSeedData(dataSource, config);
   return "ready";
 };
