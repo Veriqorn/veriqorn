@@ -10,6 +10,7 @@
     "reset-local-admin": "bun scripts/reset-local-admin.ts",
     "build": "bun build src/index.ts --target bun --outdir dist --packages external",
     "typecheck": "bun x tsc --noEmit -p tsconfig.json",
+    "check:contracts": "bun bench/report-api-surface.ts --check bench/results/community-http-route-inventory-20261217.json && bun bench/report-error-contract.ts --check bench/contracts/error-contract-20261220.json",
     "lint": "oxlint src test",
     "check": "bun run lint && bun run typecheck && bun run test:run && bun run build",
     "test": "bun test",
