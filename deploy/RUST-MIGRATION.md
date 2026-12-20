@@ -35,13 +35,25 @@ Community backend, frontend, and database images for an offline test.
 4. Set `RUST_RUNS_TOKEN` to a private random value of at least 32 bytes and
    `VERIQORN_RUST_MIGRATION_IMAGE` to the locally built candidate.
 5. Apply the overlay after `docker-compose.yml` and, if used,
-   `compose.enterprise.yml`. Check Rust startup, confirm that its PostgreSQL
-   session is using TLS, then compare the public responses and project isolation
-   with and without the overlay on the same synthetic data.
+   `compose.enterprise.yml`. Check Rust startup and confirm that its PostgreSQL
+   session is using TLS.
+6. Turn on the gates under test in the environment file, then recreate the
+   backend. Applying the overlay alone changes no gate: every gate it lists
+   defaults to off, which is also what the backend does with no variable set.
+   Two of them, `RUST_AI_INDEX_CATALOG_PAIR_READ_ENABLED` and
+   `RUST_AI_INDEX_JOB_TERMINAL_ENABLED`, turn on only for the exact string
+   `true`, while the rest also accept `1`, `yes` and `on`.
 
-To check the Bun path again, recreate the backend and database using the base
-Compose configuration, plus the Enterprise overlay if applicable. Retain the
-test data volumes. Record read parity and the database and object store
+   Confirm the value reached the process rather than assuming it: a variable
+   exported in the shell takes precedence over the environment file, so
+   `docker inspect` the backend and read the gate back. Then compare the public
+   responses and project isolation against the same synthetic data with the
+   gates off.
+
+To check the Bun path again, set the gates back to off and recreate the backend,
+or recreate it from the base Compose configuration plus the Enterprise overlay
+if applicable. Retain the test data volumes, so the comparison covers rows the
+reader itself wrote. Record read parity and the database and object store
 restoration results for the candidate's image digests.
 
 Linux image build and startup require verification on a Linux builder before this

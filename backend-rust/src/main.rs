@@ -230,6 +230,16 @@ fn parse_run_id(value: &str) -> Option<i32> {
     (parsed.to_string() == value).then_some(parsed)
 }
 
+/// Resolves the writer connection string, treating an empty value as absent.
+///
+/// The session policy already ignores its own empty values. Compose cannot
+/// leave a key out conditionally, so an overlay that offers the writer as an
+/// option has to pass an empty string when it is unused, and connecting to ""
+/// would fail startup rather than leave the reader running without a writer.
+fn writer_url(value: Option<&str>) -> Option<&str> {
+    value.filter(|url| !url.trim().is_empty())
+}
+
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
@@ -488,12 +498,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     db.batch_execute("SET default_transaction_read_only = on; SET statement_timeout = '400ms';")
         .await?;
-    let writer = if let Ok(url) = env::var("RUST_WRITER_DATABASE_URL") {
-        let client =
-            postgres_transport::connect(&url, database_tls.as_ref(), "Writer", None).await?;
-        Some(Arc::new(client))
-    } else {
-        None
+    let writer = match writer_url(env::var("RUST_WRITER_DATABASE_URL").ok().as_deref()) {
+        Some(url) => {
+            let client =
+                postgres_transport::connect(url, database_tls.as_ref(), "Writer", None).await?;
+            Some(Arc::new(client))
+        }
+        None => None,
     };
     let run_read_statement = Arc::new(db.prepare(RUN_READ_SQL).await?);
     let run_stats_statement = Arc::new(db.prepare(RUN_STATS_SQL).await?);
@@ -746,7 +757,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_run_id;
+    use super::{parse_run_id, writer_url};
+
+    #[test]
+    fn an_empty_writer_url_leaves_the_reader_without_a_writer() {
+        assert_eq!(writer_url(None), None);
+        assert_eq!(writer_url(Some("")), None);
+        assert_eq!(writer_url(Some("   ")), None);
+        assert_eq!(writer_url(Some("\t\n")), None);
+        assert_eq!(
+            writer_url(Some("postgres://vqwriter@postgres:5432/db?sslmode=require")),
+            Some("postgres://vqwriter@postgres:5432/db?sslmode=require")
+        );
+    }
 
     #[test]
     fn accepts_only_canonical_integer_ids_from_the_authorized_caller() {
