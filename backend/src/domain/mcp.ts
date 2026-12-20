@@ -26,24 +26,27 @@ export interface McpSessionSink {
   close(): void;
 }
 
+type McpSession = { ownerSub: string; sink: McpSessionSink };
+
 export class McpService {
-  private readonly sessions = new Map<string, McpSessionSink>();
+  private readonly sessions = new Map<string, McpSession>();
 
   constructor(
     private readonly indexing: IndexingPort,
     private readonly llm: McpLlmPort,
   ) {}
 
-  registerSession(sessionId: string, sink: McpSessionSink): void {
-    this.sessions.set(sessionId, sink);
+  registerSession(sessionId: string, ownerSub: string, sink: McpSessionSink): void {
+    this.sessions.set(sessionId, { ownerSub, sink });
   }
 
   unregisterSession(sessionId: string): void {
     this.sessions.delete(sessionId);
   }
 
-  getSession(sessionId: string): McpSessionSink | undefined {
-    return this.sessions.get(sessionId);
+  getSession(sessionId: string, ownerSub: string): McpSessionSink | undefined {
+    const session = this.sessions.get(sessionId);
+    return session?.ownerSub === ownerSub ? session.sink : undefined;
   }
 
   async handleRequest(raw: unknown, projectId: string): Promise<JsonRpcResponse> {
