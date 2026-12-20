@@ -669,7 +669,18 @@ export const registerRoutes = (
     sourceKind: "ci_archive" | "uploaded_batch" | "uploaded_file",
   ) => {
     markLegacyRoute(set, "/api/v1/projects/:projectId/imports/allure-jobs");
-    const { files, payload, projectId: formProjectId } = await parseImportForm(request, sourceKind);
+    // Authenticate before touching the body. The project is only known after
+    // parsing, but the caller is not, and an anonymous request used to reach
+    // multipart decoding and surface a 500 instead of a refusal.
+    await requireUser(request, services);
+    let parsed: Awaited<ReturnType<typeof parseImportForm>>;
+    try {
+      parsed = await parseImportForm(request, sourceKind);
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(400, "IMPORT_VALIDATION", "The request body is not a readable upload");
+    }
+    const { files, payload, projectId: formProjectId } = parsed;
     const rawProjectId = formProjectId || (sourceKind === "ci_archive" ? payload.project : undefined) || legacyProjectIdFromRequest(request);
     const { projectId } = await requireProjectContext(request, services, rawProjectId, ["owner", "maintainer"]);
 

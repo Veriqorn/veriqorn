@@ -1045,3 +1045,46 @@ describe("backend core route regressions", () => {
     });
   });
 });
+
+describe("legacy upload aliases", () => {
+  // An anonymous sweep of every route found these three decoding the body
+  // before authenticating, which surfaced a 500 to a caller with no
+  // credentials. The guard has to run first.
+  const legacyUploadPaths = [
+    "/upload/allure-results",
+    "/upload/allure-results-multiple",
+    "/upload/ci/allure-results",
+  ];
+
+  for (const path of legacyUploadPaths) {
+    it(`refuses ${path} without credentials before reading the body`, async () => {
+      const app = createTestApp();
+      const response = await app.handle(
+        new Request(`http://localhost${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        }),
+      );
+
+      expect(response.status).toBe(401);
+      const payload = (await response.json()) as { error?: { code?: string } };
+      expect(payload.error?.code).toBe("AUTH_REQUIRED");
+    });
+  }
+
+  it("answers a malformed upload from an authenticated caller with a validation error", async () => {
+    const app = createTestApp();
+    const response = await app.handle(
+      new Request("http://localhost/upload/allure-results", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "multipart/form-data; boundary=synthetic" }),
+        body: "not a multipart body",
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    const payload = (await response.json()) as { error?: { code?: string } };
+    expect(payload.error?.code).toBe("IMPORT_VALIDATION");
+  });
+});
