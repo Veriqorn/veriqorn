@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 
 import { productLicenseEnvelopeSchema, type ProductLicensePayload } from '@veriqorn/contracts'
 
+import type { BundledCapabilityGrants } from './bundled-entitlements'
 import { HttpError } from './errors'
 
 import { type InstallationIdentitySettings, InstallationIdentityService } from './installation-identity'
@@ -23,19 +24,39 @@ export type EntitlementAvailability = {
 }
 
 export type EntitlementSnapshot = {
-  status: 'active' | 'not_configured' | 'invalid' | 'expired'
+  status: 'active' | 'bundled' | 'not_configured' | 'invalid' | 'expired'
   capabilities: Record<string, EntitlementAvailability>
 }
 
 const PRODUCT_LICENSE_KEY = 'veriqornLicense'
 
+export function resolveBundledEntitlements(
+  grants: BundledCapabilityGrants | undefined,
+  loadedExtensionIds: readonly string[],
+): readonly EntitlementId[] | undefined {
+  if (!grants) return undefined
+  for (const id of Object.keys(grants)) {
+    if (!loadedExtensionIds.includes(id)) {
+      throw new Error(`Bundled extension '${id}' is missing from this build.`)
+    }
+  }
+  return [...new Set(Object.values(grants).flat())]
+}
+
 export class EntitlementService {
   constructor(
     private readonly installationIdentity: InstallationIdentityService,
     private readonly settings: InstallationIdentitySettings,
+    private readonly bundledEntitlements?: readonly EntitlementId[],
   ) {}
 
   async snapshot(): Promise<EntitlementSnapshot> {
+    if (this.bundledEntitlements) {
+      return {
+        status: 'bundled',
+        capabilities: Object.fromEntries(this.bundledEntitlements.map((id) => [id, { enabled: true }])),
+      }
+    }
     return await this.evaluateProductLicense() ?? { status: 'not_configured', capabilities: {} }
   }
 
@@ -56,6 +77,7 @@ export class EntitlementService {
   }
 
   async activate(licenseInput: unknown): Promise<{ success: boolean; message: string; licenseId?: string }> {
+    if (this.bundledEntitlements) return { success: false, message: 'This build does not require activation.' }
     const raw = this.extractLicenseJson(licenseInput)
     if (!raw) return { success: false, message: 'License payload is empty.' }
     const evaluation = await this.evaluateProductLicenseJson(raw)
@@ -72,6 +94,7 @@ export class EntitlementService {
     installationKeyFingerprint: string
     createdAt: string
   }> {
+    if (this.bundledEntitlements) throw new HttpError(404, 'ACTIVATION_NOT_REQUIRED', 'This build does not require activation.')
     const legacy = await this.installationIdentity.get()
     return {
       version: 2,
@@ -85,17 +108,20 @@ export class EntitlementService {
 
   async getAiCapabilities() {
     const snapshot = await this.snapshot()
-    const raw = this.readLicenseFromFile() ?? await this.settings.get(PRODUCT_LICENSE_KEY)
+    const bundled = snapshot.status === 'bundled'
+    const raw = bundled ? null : this.readLicenseFromFile() ?? await this.settings.get(PRODUCT_LICENSE_KEY)
     const evaluation = raw ? await this.evaluateProductLicenseJson(raw) : undefined
     const enabled = (id: string) => snapshot.capabilities[id]?.enabled === true
     const licensed = snapshot.status === 'active'
-    const reason = licensed ? undefined : snapshot.status === 'expired' ? 'License expired.' : 'Enterprise license is not configured.'
+    const reason = bundled ? 'Feature is not included in this build.'
+      : licensed ? undefined : snapshot.status === 'expired' ? 'License expired.' : 'Enterprise license is not configured.'
     return {
-      mode: licensed ? 'pro_self_hosted' : 'oss_stub',
+      mode: bundled ? 'open_self_hosted' : licensed ? 'pro_self_hosted' : 'oss_stub',
       status: licensed ? 'licensed' : snapshot.status === 'not_configured' ? 'stub' : snapshot.status,
       licensed,
       upgradeUrl: null,
-      message: licensed ? 'Veriqorn Enterprise license is active.' : reason,
+      message: bundled ? 'AI features are included in this build.' : licensed ? 'Veriqorn Enterprise license is active.' : reason,
+      ...(bundled ? { bundledEntitlements: Object.keys(snapshot.capabilities) } : {}),
       features: {
         analysis: { enabled: enabled('ai.analysis'), ...(enabled('ai.analysis') ? {} : { reason }) },
         indexing: { enabled: enabled('ai.indexing'), ...(enabled('ai.indexing') ? {} : { reason }) },

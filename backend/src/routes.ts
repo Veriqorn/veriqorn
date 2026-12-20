@@ -403,6 +403,7 @@ const executeImportFromDirectory = async (
       {
         directoryPath,
         parentRunId: run.parentRunId,
+        projectId,
         source,
         testRunId: testRun.id,
       },
@@ -521,6 +522,14 @@ const buildTraceAssetUrls = (request: Request, services: AppServices, runId: num
   };
 };
 
+const findScopedAttachment = async (services: AppServices, projectId: string, runId: number, attachmentId: string) => {
+  if (services.config.rustRunAttachmentReadsEnabled) {
+    const attachment = await services.rustRuns?.getRunAttachment?.(projectId, runId, attachmentId);
+    if (attachment !== undefined) return attachment;
+  }
+  return services.testResultsQuery.findAttachmentForRun(runId, attachmentId, projectId);
+};
+
 const serveTraceAttachment = async (services: AppServices, request: Request, token: string) => {
   const payload = parseTraceToken(services.config, token);
   if (!payload) {
@@ -530,11 +539,11 @@ const serveTraceAttachment = async (services: AppServices, request: Request, tok
   if (user.sub !== payload.userId) throw new HttpError(403, "TRACE_FORBIDDEN", "Trace token is not valid for this user");
   await requireProjectRole(services, user, payload.projectId);
 
-  const attachment = await services.testResultsQuery.findAttachmentForRun(payload.runId, payload.attachmentId);
+  const attachment = await findScopedAttachment(services, payload.projectId, payload.runId, payload.attachmentId);
   if (!attachment) {
     throw new HttpError(404, "TRACE_NOT_FOUND", "Trace attachment not found");
   }
-  if (!isTraceAttachment(attachment.name, attachment.type, attachment.source)) {
+  if (!isTraceAttachment(attachment.name, attachment.type, attachment.source ?? undefined)) {
     throw new HttpError(403, "TRACE_FORBIDDEN", "Attachment is not a Playwright trace");
   }
 
@@ -597,6 +606,29 @@ export const registerRoutes = (
     return url.searchParams.get("projectId") || DEFAULT_PROJECT_ID;
   };
 
+  const getResultsForRunResponse = async (
+    request: Request,
+    runId: number,
+    projectId: string,
+    userId: string,
+  ) => {
+    const enrichAttachment = (attachment: { name: string; type: string; source: string; id: string }, traceRunId: number) => {
+      if (!isTraceAttachment(attachment.name, attachment.type, attachment.source)) return null;
+      return buildTraceAssetUrls(request, services, traceRunId, attachment.id, projectId, userId);
+    };
+    const rustSnapshot = services.config.rustRunResultsEnabled
+      ? await services.rustRuns?.getResultsSnapshot?.(projectId, runId)
+      : undefined;
+    if (rustSnapshot) {
+      return services.testResultsQuery.getResultsForRunFromSnapshot(
+        runId,
+        rustSnapshot,
+        enrichAttachment,
+      );
+    }
+    return services.testResultsQuery.getResultsForRun(runId, projectId, enrichAttachment);
+  };
+
   const getLegacyRunResults = async ({ params, request, set }: { params: Record<string, string>; request: Request; set: { headers: Record<string, string | number> } }) => {
     markLegacyRoute(set, "/api/v1/projects/:projectId/runs/:runId/results");
     const rawRunId = params.runId ?? params.id;
@@ -605,10 +637,7 @@ export const registerRoutes = (
     await services.runs.getTestRun(rawRunId, projectId);
     return ok(
       request,
-      await services.testResultsQuery.getResultsForRun(numericRunId, projectId, (attachment, traceRunId) => {
-        if (!isTraceAttachment(attachment.name, attachment.type, attachment.source)) return null;
-        return buildTraceAssetUrls(request, services, traceRunId, attachment.id, projectId, user.sub);
-      }),
+      await getResultsForRunResponse(request, numericRunId, projectId, user.sub),
     );
   };
 
@@ -617,7 +646,7 @@ export const registerRoutes = (
     const { projectId } = await requireProjectContext(request, services, legacyProjectIdFromRequest(request));
     const numericRunId = parseRunId(params.runId);
     await services.runs.getTestRun(params.runId, projectId);
-    const attachment = await services.testResultsQuery.findAttachmentForRun(numericRunId, params.attachmentId);
+    const attachment = await findScopedAttachment(services, projectId, numericRunId, params.attachmentId);
     if (!attachment) throw new HttpError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found");
 
     let payload: Buffer | null = attachment.content ? toAttachmentBuffer(attachment.content) : null;
@@ -909,6 +938,11 @@ export const registerRoutes = (
           "PROJECT_VALIDATION",
           "Invalid projects query",
         );
+        if (services.config.rustProjectListEnabled && services.rustRuns && (!search.includeArchived || user.role === "admin")) {
+          await services.projects.ensureDefaultProject();
+          const native = await services.rustRuns.listProjects(Number(user.sub), search.includeArchived ?? false);
+          if (native !== undefined) return ok(request, native);
+        }
         const projects = await services.projects.listProjects(search.includeArchived);
         if (user.role === "admin") return ok(request, projects);
         const accessible = await Promise.all(projects.map(async (project) =>
@@ -918,14 +952,20 @@ export const registerRoutes = (
       });
 
       projects.post("/", async ({ request }) => {
-        await requireAdmin(request);
+        const user = await requireAdmin(request);
         const body = await readValidatedJsonBody(
           request,
           createProjectRequestSchema,
           "PROJECT_VALIDATION",
           "Invalid project payload",
         );
-        return ok(request, await services.projects.createProject(body));
+        const writer = services.config.rustWritesEnabled && services.config.rustProjectCreateEnabled
+          && (!body.isDefault || services.config.rustProjectDefaultWriteEnabled)
+          ? services.rustRuns
+          : undefined;
+        return ok(request, await services.projects.createProject(body, writer
+          ? (project, isDefault) => writer.createProject(Number(user.sub), project, isDefault)
+          : undefined));
       });
 
       projects.get("/access/users", async ({ request }) => {
@@ -937,6 +977,10 @@ export const registerRoutes = (
           "PROJECT_VALIDATION",
           "Invalid project access query",
         );
+        if (services.config.rustProjectAccessReadsEnabled) {
+          const report = await services.rustRuns?.listUserProjectAccess(Number(user.sub), search.userId);
+          if (report !== undefined) return ok(request, report);
+        }
         return ok(request, await services.projectAccess.listUserProjectAccess(search.userId));
       });
 
@@ -955,7 +999,14 @@ export const registerRoutes = (
           "Invalid project payload",
         );
         await requireProjectRole(services, user, projectId, ["owner", "maintainer"]);
-        return ok(request, await services.projects.updateProject(projectId, body));
+        const detailsWriter = services.config.rustWritesEnabled && services.config.rustProjectDetailsWriteEnabled ? services.rustRuns : undefined;
+        const defaultWriter = services.config.rustWritesEnabled && services.config.rustProjectDefaultWriteEnabled ? services.rustRuns : undefined;
+        return ok(request, await services.projects.updateProject(
+          projectId,
+          body,
+          detailsWriter ? (id, details) => detailsWriter.updateProjectDetails(Number(user.sub), id, details) : undefined,
+          defaultWriter ? (id, isDefault) => defaultWriter.setProjectDefault(Number(user.sub), id, isDefault) : undefined,
+        ));
       });
 
       projects.delete("/:projectId", async ({ params, request }) => {
@@ -974,6 +1025,14 @@ export const registerRoutes = (
         );
         const hardDelete = Boolean(search.hardDelete || search.permanent);
         await requireProjectRole(services, user, projectId, ["owner"]);
+        if (hardDelete && services.config.rustWritesEnabled && services.config.rustProjectPermanentDeleteEnabled) {
+          if (!services.rustRuns) throw new HttpError(503, "RUST_WRITER_UNAVAILABLE", "Rust writer is not configured");
+          return ok(request, await services.rustRuns.deleteProjectPermanently(Number(user.sub), projectId));
+        }
+        if (!hardDelete && services.config.rustWritesEnabled && services.config.rustProjectArchiveWritesEnabled) {
+          if (!services.rustRuns) throw new HttpError(503, "RUST_WRITER_UNAVAILABLE", "Rust writer is not configured");
+          return ok(request, await services.rustRuns.archiveProject(Number(user.sub), projectId));
+        }
         const data = hardDelete
           ? await services.projects.deleteProjectPermanently(projectId)
           : await services.projects.archiveProject(projectId);
@@ -997,6 +1056,11 @@ export const registerRoutes = (
         if (body.projectRole === "owner" || existing?.projectRole === "owner") {
           await requireProjectRole(services, user, projectId, ["owner"]);
         }
+        if (services.config.rustWritesEnabled && services.config.rustProjectMembershipWritesEnabled && services.rustRuns) {
+          return ok(request, await services.rustRuns.assignProjectMember(
+            projectId, Number.parseInt(user.sub, 10), Number.parseInt(String(body.userId), 10), body.projectRole,
+          ));
+        }
         return ok(request, await services.projectAccess.assignProjectMember(projectId, body));
       };
 
@@ -1005,6 +1069,11 @@ export const registerRoutes = (
         const { userId } = validateContract(userIdParamSchema, params, "PROJECT_VALIDATION", "Invalid user id");
         const existing = await services.projectAccess.getProjectMember(projectId, userId);
         if (existing?.projectRole === "owner") await requireProjectRole(services, user, projectId, ["owner"]);
+        if (services.config.rustWritesEnabled && services.config.rustProjectMembershipWritesEnabled && services.rustRuns) {
+          return ok(request, await services.rustRuns.removeProjectMember(
+            projectId, Number.parseInt(user.sub, 10), Number.parseInt(String(userId), 10),
+          ));
+        }
         return ok(request, await services.projectAccess.removeProjectMember(projectId, userId));
       };
 
@@ -1107,13 +1176,7 @@ export const registerRoutes = (
         await services.runs.getTestRun(runId, projectId);
         return ok(
           request,
-          await services.testResultsQuery.getResultsForRun(numericRunId, projectId, (attachment, traceRunId) => {
-            if (!isTraceAttachment(attachment.name, attachment.type, attachment.source)) {
-              return null;
-            }
-
-            return buildTraceAssetUrls(request, services, traceRunId, attachment.id, projectId, user.sub);
-          }),
+          await getResultsForRunResponse(request, numericRunId, projectId, user.sub),
         );
       };
 
@@ -1123,7 +1186,7 @@ export const registerRoutes = (
         const numericRunId = parseRunId(runId);
         await services.runs.getTestRun(runId, projectId);
 
-        const attachment = await services.testResultsQuery.findAttachmentForRun(numericRunId, params.attachmentId);
+        const attachment = await findScopedAttachment(services, projectId, numericRunId, params.attachmentId);
         if (!attachment) {
           throw new HttpError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found");
         }
@@ -1148,7 +1211,7 @@ export const registerRoutes = (
         runs.get("/", async ({ params, request }) => {
           const { projectId } = await requireProjectContext(request, services, params.projectId);
           const search = readValidatedSearch(request, launchesListSearchSchema, "RUN_VALIDATION", "Invalid run query");
-          const response = await services.runs.getTestRuns({
+          const listOptions = {
             dateFrom: search.dateFrom,
             dateTo: search.dateTo,
             limit: search.limit,
@@ -1158,7 +1221,10 @@ export const registerRoutes = (
             sortBy: search.sortBy,
             sortOrder: search.sortOrder,
             status: search.status,
-          });
+          };
+          const { projectId: _resolvedProjectId, ...rustListOptions } = listOptions;
+          const rustResponse = await services.rustRuns?.getTestRuns(projectId, rustListOptions);
+          const response = rustResponse ?? await services.runs.getTestRuns(listOptions);
           return ok(
             request,
             toContractRunsList(response),
@@ -1185,7 +1251,9 @@ export const registerRoutes = (
         runs.get("/:runId", async ({ params, request }) => {
           const { projectId } = await requireProjectContext(request, services, params.projectId);
           const { runId } = validateContract(runIdParamSchema, params, "RUN_VALIDATION", "Invalid run id");
-          return ok(request, toContractRun(await services.runs.getTestRun(runId, projectId)));
+          const rustRun = await services.rustRuns?.getTestRun(runId, projectId);
+          const run = rustRun ?? await services.runs.getTestRun(runId, projectId);
+          return ok(request, toContractRun(run));
         });
 
         runs.post("/:runId/complete", async ({ params, request }) => {
@@ -1217,6 +1285,10 @@ export const registerRoutes = (
           "TEST_CASE_ID_VALIDATION",
           "Invalid test case ID reservation payload",
         );
+        if (services.config.rustWritesEnabled) {
+          if (!services.rustRuns) throw new HttpError(503, "RUST_WRITER_UNAVAILABLE", "Rust writer is not configured");
+          return ok(request, await services.rustRuns.reserveTestCaseId(projectId, body.testIdentity, body.testName, user.sub));
+        }
         return ok(request, await services.testCaseIds.reserve(projectId, body.testIdentity, body.testName, user.sub));
       });
 
@@ -1227,7 +1299,8 @@ export const registerRoutes = (
         if (status && !parsedStatus?.success) {
           throw new HttpError(400, "TEST_CASE_ID_VALIDATION", "Invalid test case ID status");
         }
-        return ok(request, await services.testCaseIds.list(projectId, parsedStatus?.data));
+        const rustRows = await services.rustRuns?.getTestCaseIds?.(projectId, parsedStatus?.data);
+        return ok(request, rustRows ?? await services.testCaseIds.list(projectId, parsedStatus?.data));
       });
 
       projects.group("/:projectId/imports", (imports) => {
@@ -1435,7 +1508,10 @@ export const registerRoutes = (
         const user = await requireUser(request, services);
         await requireProjectRole(services, user, params.projectId);
         const resolvedId = await services.projects.resolveProjectId(params.projectId);
-        const rules = await services.notifications.getRulesRaw(resolvedId);
+        const rustRaw = await services.rustRuns?.getNotificationRules?.(resolvedId);
+        let rules: unknown;
+        if (rustRaw === undefined) rules = await services.notifications.getRulesRaw(resolvedId);
+        else { try { rules = rustRaw ? JSON.parse(rustRaw) : null; } catch { rules = null; } }
         return ok(request, rules ?? {});
       });
 
@@ -1444,7 +1520,10 @@ export const registerRoutes = (
         await requireProjectRole(services, user, params.projectId, ["owner", "maintainer"]);
         const resolvedId = await services.projects.resolveProjectId(params.projectId);
         const body = await request.json();
-        await services.notifications.setRulesRaw(resolvedId, body);
+        if (services.config.rustWritesEnabled) {
+          if (!services.rustRuns) throw new HttpError(503, "RUST_WRITER_UNAVAILABLE", "Rust writer is not configured");
+          await services.rustRuns.setNotificationRules(resolvedId, JSON.stringify(body));
+        } else await services.notifications.setRulesRaw(resolvedId, body);
         return ok(request, body);
       });
 
@@ -1478,6 +1557,18 @@ export const registerRoutes = (
           },
           requestedByUserId: String(user.sub),
           projectId: params.projectId,
+          ...(services.config.rustWritesEnabled ? {
+            persistJob: async (fields) => {
+              if (!services.rustRuns) throw new HttpError(503, "RUST_WRITER_UNAVAILABLE", "Rust writer is not configured");
+              return services.rustRuns.createRerunJob(fields);
+            },
+            ...(services.config.rustRerunDispatchWritesEnabled ? {
+              persistDispatch: async (projectId, jobId, update) => {
+                if (!services.rustRuns) throw new HttpError(503, "RUST_WRITER_UNAVAILABLE", "Rust writer is not configured");
+                await services.rustRuns.finalizeRerunDispatch(projectId, jobId, update);
+              },
+            } : {}),
+          } : {}),
         });
         return ok(request, response);
       });
@@ -1485,29 +1576,40 @@ export const registerRoutes = (
       projects.get("/:projectId/reruns/:rerunJobId", async ({ request, params }) => {
         const user = await requireUser(request, services);
         await requireProjectRole(services, user, params.projectId);
-        return ok(request, await services.reruns.getJob(params.rerunJobId, params.projectId));
+        const projectId = await services.projects.resolveProjectId(params.projectId);
+        const rustJob = await services.rustRuns?.getRerunJob?.(projectId, params.rerunJobId);
+        return ok(request, rustJob ?? await services.reruns.getJob(params.rerunJobId, projectId));
       });
 
       projects.post("/:projectId/reruns/:rerunJobId/cancel", async ({ request, params }) => {
         const user = await requireUser(request, services);
-        await requireProjectRole(services, user, params.projectId, ["owner", "maintainer"]);
+        const projectId = await requireProjectRole(services, user, params.projectId, ["owner", "maintainer"]);
+        if (services.config.rustWritesEnabled) {
+          if (!services.rustRuns) throw new HttpError(503, "RUST_WRITER_UNAVAILABLE", "Rust writer is not configured");
+          return ok(request, await services.rustRuns.cancelRerunJob(projectId, params.rerunJobId, String(user.sub)));
+        }
         return ok(request, await services.reruns.cancelJob(params.rerunJobId, params.projectId, String(user.sub)));
       });
 
       projects.post("/:projectId/reruns/:rerunJobId/status", async ({ request, params }) => {
         const user = await requireUser(request, services);
-        await requireProjectRole(services, user, params.projectId, ["owner", "maintainer"]);
+        const projectId = await requireProjectRole(services, user, params.projectId, ["owner", "maintainer"]);
         const body = await request.json().catch(() => ({})) as Record<string, unknown>;
         const status = String(body.status ?? "") as "canceled" | "completed" | "failed" | "queued" | "running";
         if (!["canceled", "completed", "failed", "queued", "running"].includes(status)) {
           throw new HttpError(400, "RERUN_VALIDATION", "status is required and must be a valid rerun status");
         }
-        return ok(request, await services.reruns.updateJobStatus(params.rerunJobId, {
+        const update = {
           status,
           ...(typeof body.message === "string" ? { message: body.message } : {}),
           ...(typeof body.childRunId === "number" ? { childRunId: body.childRunId } : {}),
           ...(body.meta && typeof body.meta === "object" ? { meta: body.meta as Record<string, unknown> } : {}),
-        }, params.projectId));
+        };
+        if (services.config.rustWritesEnabled) {
+          if (!services.rustRuns) throw new HttpError(503, "RUST_WRITER_UNAVAILABLE", "Rust writer is not configured");
+          return ok(request, await services.rustRuns.updateRerunStatus(projectId, params.rerunJobId, update));
+        }
+        return ok(request, await services.reruns.updateJobStatus(params.rerunJobId, update, params.projectId));
       });
 
       projects.get("/:projectId/notification-deliveries", async ({ request, params }) => {
@@ -1515,11 +1617,13 @@ export const registerRoutes = (
         await requireProjectRole(services, user, params.projectId);
         const resolvedId = await services.projects.resolveProjectId(params.projectId);
         const url = new URL(request.url);
-        const history = await services.notifications.listHistory(resolvedId, {
+        const options = {
           limit: Number(url.searchParams.get("limit") ?? "50") || 50,
           status: url.searchParams.get("status") ?? undefined,
           runId: url.searchParams.get("runId") ?? undefined,
-        });
+        };
+        const history = await services.rustRuns?.getNotificationHistory?.(resolvedId, options)
+          ?? await services.notifications.listHistory(resolvedId, options);
         return ok(request, history);
       });
 
@@ -1579,7 +1683,10 @@ export const registerRoutes = (
     api.group("/settings", (settings) => {
       settings.get("/branding/logo", async ({ request }) => {
         await requireUser(request, services);
-        const value = await services.settings.get("logo");
+        const rustValue = services.config.rustSettingsBrandingLogoReadEnabled
+          ? await services.rustRuns?.getBrandingLogoSetting?.()
+          : undefined;
+        const value = rustValue === undefined ? await services.settings.get("logo") : rustValue;
         return ok(request, { value: value ?? null });
       });
 
@@ -1809,9 +1916,16 @@ export const registerRoutes = (
     // â”€â”€â”€ Chat conversations â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     api.group("/chat", (chat) => {
+      const rustChatEnabled = services.config.rustWritesEnabled === true
+        && services.config.rustChatNativeEnabled === true && Boolean(services.rustRuns);
+      const canStoreRustChatProjectId = (projectId: number | undefined): boolean => projectId === undefined
+        || (Number.isInteger(projectId) && projectId >= -2147483648 && projectId <= 2147483647);
       chat.get("/conversations", async ({ request }) => {
         const user = await requireUser(request, services);
-        const list = await services.chat.listConversations(Number(user.sub));
+        const userId = Number(user.sub);
+        const list = rustChatEnabled
+          ? await services.rustRuns!.listChatConversations(userId)
+          : await services.chat.listConversations(userId);
         return ok(request, list);
       });
 
@@ -1819,20 +1933,30 @@ export const registerRoutes = (
         const user = await requireUser(request, services);
         const body = await request.json().catch(() => ({})) as Record<string, unknown>;
         const projectId = typeof body.projectId === "number" ? body.projectId : undefined;
-        const conv = await services.chat.createConversation(Number(user.sub), projectId);
+        const userId = Number(user.sub);
+        const conv = rustChatEnabled && canStoreRustChatProjectId(projectId)
+          ? await services.rustRuns!.createChatConversation(userId, projectId)
+          : await services.chat.createConversation(userId, projectId);
         return ok(request, conv);
       });
 
       chat.get("/conversations/:id", async ({ request, params }) => {
         const user = await requireUser(request, services);
-        const conv = await services.chat.getConversation(Number(params.id), Number(user.sub));
+        const userId = Number(user.sub);
+        const id = Number(params.id);
+        const conv = rustChatEnabled
+          ? await services.rustRuns!.getChatConversation(userId, id)
+          : await services.chat.getConversation(id, userId);
         if (!conv) throw new HttpError(404, "CONVERSATION_NOT_FOUND", "Conversation not found");
         return ok(request, conv);
       });
 
       chat.delete("/conversations/:id", async ({ request, params }) => {
         const user = await requireUser(request, services);
-        await services.chat.deleteConversation(Number(params.id), Number(user.sub));
+        const userId = Number(user.sub);
+        const id = Number(params.id);
+        if (rustChatEnabled) await services.rustRuns!.deleteChatConversation(userId, id);
+        else await services.chat.deleteConversation(id, userId);
         return new Response(null, { status: 204 });
       });
 
@@ -1840,13 +1964,21 @@ export const registerRoutes = (
         const user = await requireUser(request, services);
         const body = await request.json() as Record<string, unknown>;
         if (typeof body.title !== "string") throw new HttpError(400, "CHAT_VALIDATION", "title is required");
-        const conv = await services.chat.updateTitle(Number(params.id), Number(user.sub), body.title);
+        const userId = Number(user.sub);
+        const id = Number(params.id);
+        const conv = rustChatEnabled
+          ? await services.rustRuns!.updateChatConversationTitle(userId, id, body.title)
+          : await services.chat.updateTitle(id, userId, body.title);
         return ok(request, conv);
       });
 
       chat.get("/conversations/:id/messages", async ({ request, params }) => {
         const user = await requireUser(request, services);
-        const msgs = await services.chat.getMessages(Number(params.id), Number(user.sub));
+        const userId = Number(user.sub);
+        const conversationId = Number(params.id);
+        const msgs = rustChatEnabled
+          ? await services.rustRuns!.listChatMessages(userId, conversationId)
+          : await services.chat.getMessages(conversationId, userId);
         return ok(request, msgs);
       });
 
@@ -1855,7 +1987,11 @@ export const registerRoutes = (
         const body = await request.json() as Record<string, unknown>;
         if (typeof body.content !== "string") throw new HttpError(400, "CHAT_VALIDATION", "content is required");
         const role = typeof body.role === "string" ? body.role : "user";
-        const msg = await services.chat.addMessage(Number(params.id), Number(user.sub), role, body.content);
+        const userId = Number(user.sub);
+        const conversationId = Number(params.id);
+        const msg = rustChatEnabled
+          ? await services.rustRuns!.addChatMessage(userId, conversationId, role, body.content)
+          : await services.chat.addMessage(conversationId, userId, role, body.content);
         return ok(request, msg);
       });
 
@@ -1904,7 +2040,10 @@ export const registerRoutes = (
 
       chat.delete("/messages/:messageId", async ({ request, params }) => {
         const user = await requireUser(request, services);
-        await services.chat.deleteMessage(Number(params.messageId), Number(user.sub));
+        const userId = Number(user.sub);
+        const messageId = Number(params.messageId);
+        if (rustChatEnabled) await services.rustRuns!.deleteChatMessage(userId, messageId);
+        else await services.chat.deleteMessage(messageId, userId);
         return new Response(null, { status: 204 });
       });
 
@@ -1926,7 +2065,7 @@ export const registerRoutes = (
             const send = (event: string, data: unknown) => {
               controller.enqueue(encoder.encode(`event: ${event}\ndata: ${typeof data === "string" ? data : JSON.stringify(data)}\n\n`));
             };
-            mcpSvc.registerSession(sessionId, {
+            mcpSvc.registerSession(sessionId, user.sub, {
               send,
               close: () => {
                 try { controller.close(); } catch { /* already closed */ }
@@ -1970,7 +2109,7 @@ export const registerRoutes = (
         const url = new URL(request.url);
         const sessionId = url.searchParams.get("sessionId");
         if (sessionId) {
-          const session = services.mcp.getSession(sessionId);
+          const session = services.mcp.getSession(sessionId, user.sub);
           if (session) session.send("message", response);
         }
 

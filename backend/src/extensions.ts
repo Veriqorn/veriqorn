@@ -202,9 +202,169 @@ const createRuntimeContext = (extension: LoadedBackendExtension, config: AppConf
         fail: (status, code, message) => { throw new HttpError(status, code, message) },
       },
       compatibilitySettings: {
-        get: (key, projectId) => services.settings.get(key, projectId),
-        set: (key, value, projectId) => services.settings.set(key, value, projectId),
+        get: async (key, projectId) => {
+          const catalogKind = key === "aiAnalysisIndexCatalog" ? "summary"
+            : key === "aiAnalysisIndexCatalogFull" ? "full" : undefined;
+          if (extension.manifest.id === "enterprise-ai" && config.rustAiIndexCatalogReadsEnabled
+            && services.rustRuns && projectId && projectId.length <= 64 && !projectId.includes(":") && catalogKind) {
+            const catalog = await services.rustRuns.getAiIndexCatalog(projectId, catalogKind);
+            if (catalog !== undefined) return catalog;
+          }
+          const kbJobPrefix = "aiKbGenerationJob:";
+          const kbJobProjectId = key.startsWith(kbJobPrefix) ? key.slice(kbJobPrefix.length) : "";
+          if (extension.manifest.id === "enterprise-ai" && config.rustKbGenerationJobReadsEnabled
+            && services.rustRuns && projectId === undefined && kbJobProjectId.length > 0
+            && kbJobProjectId.length <= 64 && !kbJobProjectId.includes(":")) {
+            const job = await services.rustRuns.getKbGenerationJob(kbJobProjectId);
+            if (job !== undefined) return job;
+          }
+          const recommendationsPrefix = "testCoverageRecommendations:";
+          const recommendationsProjectId = key.startsWith(recommendationsPrefix) ? key.slice(recommendationsPrefix.length) : "";
+          if (extension.manifest.id === "enterprise-ai" && config.rustCoverageRecommendationsReadsEnabled
+            && services.rustRuns && projectId === undefined && recommendationsProjectId.length > 0
+            && recommendationsProjectId.length <= 64 && !recommendationsProjectId.includes(":")) {
+            const recommendations = await services.rustRuns.getTestCoverageRecommendations(recommendationsProjectId);
+            if (recommendations !== undefined) return recommendations;
+          }
+          const inventoryPrefix = "testCoverageInventory:";
+          const inventoryProjectId = key.startsWith(inventoryPrefix) ? key.slice(inventoryPrefix.length) : "";
+          if (extension.manifest.id === "enterprise-ai" && config.rustCoverageInventoryReadsEnabled
+            && services.rustRuns && projectId === undefined && inventoryProjectId.length > 0
+            && inventoryProjectId.length <= 64 && !inventoryProjectId.includes(":")) {
+            const inventory = await services.rustRuns.getTestCoverageInventory(inventoryProjectId);
+            if (inventory !== undefined) return inventory;
+          }
+          return services.settings.get(key, projectId);
+        },
+        set: async (key, value, projectId) => {
+          const catalogKind = key === "aiAnalysisIndexCatalog" ? "summary"
+            : key === "aiAnalysisIndexCatalogFull" ? "full" : undefined;
+          if (extension.manifest.id === "enterprise-ai" && config.rustWritesEnabled
+            && config.rustAiIndexCatalogWritesEnabled && services.rustRuns && projectId
+            && projectId.length <= 64 && !projectId.includes(":") && catalogKind) {
+            const written = await services.rustRuns.trySetAiIndexCatalog(projectId, catalogKind, value);
+            if (written) return;
+          }
+          const inventoryPrefix = "testCoverageInventory:";
+          const inventoryProjectId = key.startsWith(inventoryPrefix) ? key.slice(inventoryPrefix.length) : "";
+          if (extension.manifest.id === "enterprise-ai" && config.rustWritesEnabled
+            && config.rustCoverageInventoryWritesEnabled && services.rustRuns
+            && projectId === undefined && inventoryProjectId.length > 0
+            && inventoryProjectId.length <= 64 && !inventoryProjectId.includes(":")) {
+            await services.rustRuns.setCoverageInventory(inventoryProjectId, value);
+            return;
+          }
+          const recommendationsPrefix = "testCoverageRecommendations:";
+          const recommendationsProjectId = key.startsWith(recommendationsPrefix) ? key.slice(recommendationsPrefix.length) : "";
+          if (extension.manifest.id === "enterprise-ai" && config.rustWritesEnabled
+            && config.rustCoverageRecommendationWritesEnabled && services.rustRuns
+            && projectId === undefined && recommendationsProjectId.length > 0
+            && recommendationsProjectId.length <= 64 && !recommendationsProjectId.includes(":")) {
+            await services.rustRuns.setCoverageRecommendations(recommendationsProjectId, value);
+            return;
+          }
+          await services.settings.set(key, value, projectId);
+        },
+        setIfAbsent: async (key, value, projectId) => services.settings.setIfAbsent(key, value, projectId),
       },
+      ...(extension.manifest.id === 'enterprise-ai'
+        && ((config.aiIndexCatalogAtomicPublishEnabled
+          && !(config.rustWritesEnabled && config.rustAiIndexCatalogWritesEnabled)
+          && Boolean(services.settings?.setAiIndexCatalogPair))
+          || ((config.rustAiIndexCatalogPairReadsEnabled || config.rustAiIndexChunksEnabled || config.rustAiIndexTokensEnabled || config.rustAiRetrievalScoreEnabled || config.rustAiIndexDocFrequencyEnabled || config.rustAiIndexPathHintScoreEnabled || config.rustAiRetrievalPathHintBoostEnabled || config.rustAiRetrievalSymbolHintBoostEnabled || config.rustAiIndexJobShadowEnabled || config.rustAiIndexJobStoreEnabled || config.rustAiIndexJobEnqueueEnabled || config.rustAiIndexJobTerminalEnabled) && services.rustRuns))
+        ? { indexing: {
+          ...(config.aiIndexCatalogAtomicPublishEnabled
+            && !(config.rustWritesEnabled && config.rustAiIndexCatalogWritesEnabled)
+            && services.settings?.setAiIndexCatalogPair ? {
+            publishCatalogPair: services.settings.setAiIndexCatalogPair.bind(services.settings),
+          } : {}),
+          ...(services.rustRuns ? {
+          getCatalogPairSnapshot: config.rustAiIndexCatalogPairReadsEnabled ? services.rustRuns.getAiIndexCatalogPair.bind(services.rustRuns) : undefined,
+          splitContent: config.rustAiIndexChunksEnabled ? services.rustRuns.splitIndexContent.bind(services.rustRuns) : undefined,
+          tokenizeChunks: config.rustAiIndexTokensEnabled ? services.rustRuns.tokenizeIndexChunks.bind(services.rustRuns) : undefined,
+          scoreRetrieval: config.rustAiRetrievalScoreEnabled ? services.rustRuns.scoreRetrieval.bind(services.rustRuns) : undefined,
+          computeDocFrequency: config.rustAiIndexDocFrequencyEnabled ? services.rustRuns.computeAiIndexDocFrequency.bind(services.rustRuns) : undefined,
+          scorePathHints: config.rustAiIndexPathHintScoreEnabled ? services.rustRuns.scoreAiIndexPathHints.bind(services.rustRuns) : undefined,
+          scoreRetrievalPathHints: config.rustAiRetrievalPathHintBoostEnabled ? services.rustRuns.scoreAiRetrievalPathHints.bind(services.rustRuns) : undefined,
+          scoreRetrievalSymbolHints: config.rustAiRetrievalSymbolHintBoostEnabled ? services.rustRuns.scoreAiRetrievalSymbolHints.bind(services.rustRuns) : undefined,
+          shadowIndexJobTransition: config.rustAiIndexJobStoreEnabled
+            ? services.rustRuns.persistAiIndexJobTransition.bind(services.rustRuns)
+            : config.rustAiIndexJobShadowEnabled ? services.rustRuns.verifyAiIndexJobTransition.bind(services.rustRuns) : undefined,
+          enqueueAiIndexJob: config.rustAiIndexJobEnqueueEnabled
+            ? services.rustRuns.enqueueAiIndexJob.bind(services.rustRuns)
+            : undefined,
+          finalizeIndexJob: config.rustAiIndexJobTerminalEnabled ? services.rustRuns.finalizeIndexJob.bind(services.rustRuns) : undefined,
+          getIndexJobTerminal: config.rustAiIndexJobTerminalEnabled ? services.rustRuns.getIndexJobTerminal.bind(services.rustRuns) : undefined,
+          } : {}),
+        } }
+        : {}),
+      ...(extension.manifest.id === 'enterprise-ai' && services.rustRuns
+        && (config.rustAiFailureSynthesisEnabled || config.rustAiFailureReplyEnabled || config.rustAiFailurePromptEnabled || config.rustAiResultReadsEnabled || (config.rustWritesEnabled && config.rustAiResultWritesEnabled))
+        ? { failureAnalysis: {
+          synthesize: config.rustAiFailureSynthesisEnabled ? services.rustRuns.synthesizeFailureEvidence.bind(services.rustRuns) : undefined,
+          getStored: config.rustAiResultReadsEnabled ? services.rustRuns.getStoredFailureAnalysis.bind(services.rustRuns) : undefined,
+          parseProviderReply: config.rustAiFailureReplyEnabled ? services.rustRuns.parseFailureProviderReply.bind(services.rustRuns) : undefined,
+          buildPrompt: config.rustAiFailurePromptEnabled ? services.rustRuns.buildFailureAnalysisPrompt.bind(services.rustRuns) : undefined,
+          saveStored: config.rustWritesEnabled && config.rustAiResultWritesEnabled
+            ? services.rustRuns.saveStoredFailureAnalysis.bind(services.rustRuns) : undefined,
+        } }
+        : {}),
+      ...(extension.manifest.id === 'enterprise-ai'
+        ? { knowledgeBase: {
+          getArticle: async (projectId: string, slug: string) => {
+            if (config.rustKbArticleReadsEnabled && services.rustRuns) {
+              const article = await services.rustRuns.getKnowledgeBaseArticle(projectId, slug);
+              if (article !== undefined) return article;
+            }
+            return services.kb.getArticle(projectId, slug);
+          },
+          listCategories: async (projectId: string): Promise<Array<{ category: string; count: number }> | undefined> => {
+            if (config.rustKbCategoryReadsEnabled && services.rustRuns) {
+              const categories = await services.rustRuns.listKnowledgeBaseCategories(projectId);
+              if (categories !== undefined) return categories;
+            }
+            const categories: unknown = await services.kb.listCategories(projectId);
+            if (!Array.isArray(categories) || !categories.every((entry) =>
+              isRecord(entry) && typeof entry.category === 'string' && Number.isInteger(entry.count) && (entry.count as number) >= 0,
+            )) return undefined;
+            return categories as Array<{ category: string; count: number }>;
+          },
+          listArticles: async (projectId: string, category?: string): Promise<unknown[] | undefined> => {
+            if (config.rustKbArticleListReadsEnabled && services.rustRuns) {
+              const articles = await services.rustRuns.listKnowledgeBaseArticles(projectId, category);
+              if (articles !== undefined) return articles;
+            }
+            const articles: unknown = await services.kb.listArticles(projectId, category);
+            return Array.isArray(articles) ? articles : undefined;
+          },
+          getStatusSnapshot: async (projectId: string) => {
+            if (config.rustKbStatusReadsEnabled && services.rustRuns) {
+              return services.rustRuns.getKnowledgeBaseStatusSnapshot(projectId);
+            }
+            return undefined;
+          },
+        } }
+        : {}),
+      ...(extension.manifest.id === 'enterprise-ai' && config.rustCoverageSummaryEnabled && services.rustRuns
+        ? { coverageSummary: { aggregate: services.rustRuns.getCoverageSummaryAggregate.bind(services.rustRuns) } }
+        : {}),
+      ...(extension.manifest.id === 'enterprise-ai' && services.rustRuns
+        && (config.rustCoverageInventoryRebuildEnabled || config.rustCoverageBreakdownEnabled || config.rustCoverageModuleBreakdownEnabled || config.rustCoverageGapsEnabled)
+        ? { coverageAnalysis: {
+          ...(config.rustWritesEnabled && config.rustCoverageInventoryRebuildEnabled
+            ? { rebuildInventory: services.rustRuns.rebuildCoverageInventory.bind(services.rustRuns) }
+            : {}),
+          ...(config.rustCoverageBreakdownEnabled
+            ? { getBreakdown: services.rustRuns.getCoverageBreakdown.bind(services.rustRuns) }
+            : {}),
+          ...(config.rustCoverageModuleBreakdownEnabled
+            ? { getModuleAggregates: services.rustRuns.getCoverageModuleAggregates.bind(services.rustRuns) }
+            : {}),
+          ...(config.rustCoverageGapsEnabled
+            ? { getGaps: services.rustRuns.getCoverageGaps.bind(services.rustRuns) }
+            : {}),
+        } }
+        : {}),
       projects: {
         resolveProjectId: (projectId) => services.projects.resolveProjectId(projectId),
         authorize: async (request, projectId, requiredRoles) => {

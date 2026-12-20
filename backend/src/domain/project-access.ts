@@ -6,12 +6,24 @@ import { User } from "../entities/user.entity";
 import { HttpError } from "../errors";
 import { ProjectsService } from "./projects";
 
+export type ProjectMemberResult = {
+  userId: number;
+  userName: string;
+  userEmail: string;
+  projectId: string;
+  projectName: string;
+  projectRole: ProjectRole;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export class ProjectAccessService {
   constructor(
     private readonly membershipRepository: Repository<ProjectMembership>,
     private readonly userRepository: Repository<User>,
     private readonly projectRepository: Repository<Project>,
     private readonly projectsService: ProjectsService,
+    private readonly rustMembers?: (projectId: string) => Promise<ProjectMemberResult[] | undefined>,
   ) {}
 
   private normalizeUserId(value: string | number): number {
@@ -28,6 +40,8 @@ export class ProjectAccessService {
   async listProjectMembers(projectId: string) {
     await this.ensureDefaultProjectMemberships();
     const resolvedProjectId = await this.projectsService.resolveProjectId(projectId);
+    const rustMembers = await this.rustMembers?.(resolvedProjectId);
+    if (rustMembers !== undefined) return rustMembers;
     const members = await this.membershipRepository.find({
       where: { projectId: resolvedProjectId },
       relations: { user: true, project: true },

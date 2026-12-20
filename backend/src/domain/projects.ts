@@ -8,6 +8,9 @@ const DEFAULT_PROJECT_ID = "default";
 const DEFAULT_PROJECT_NAME = "Default Project";
 const DEFAULT_PROJECT_KEY = "default";
 const DASHBOARD_SETTINGS_KEY_PREFIX = "dashboards";
+
+export type ProjectInsert = Pick<Project, "id" | "name" | "key" | "description">;
+export type ProjectDetails = Partial<Pick<Project, "name" | "description" | "key">>;
 export class ProjectsService {
   constructor(
     private readonly projectRepository: Repository<Project>,
@@ -99,19 +102,29 @@ export class ProjectsService {
     });
   }
 
-  async createProject(dto: { name: string; key?: string; description?: string; isDefault?: boolean }): Promise<Project> {
+  async createProject(
+    dto: { name: string; key?: string; description?: string; isDefault?: boolean },
+    insert?: (project: ProjectInsert, isDefault: boolean) => Promise<void>,
+  ): Promise<Project> {
     const name = dto.name?.trim();
     if (!name) throw new HttpError(400, "PROJECT_VALIDATION", "Project name is required");
 
     await this.ensureDefaultProject();
-    const baseKey = this.slugifyKey(dto.key?.trim() || name);
+    const keyInput = dto.key?.trim() || name;
+    const baseKey = this.slugifyKey(keyInput);
+    const description = dto.description?.trim() || null;
+    const id = randomUUID();
+    if (insert) {
+      await insert({ id, name, key: keyInput, description }, Boolean(dto.isDefault));
+      return this.getProjectById(id);
+    }
     const key = await this.ensureUniqueKey(baseKey);
 
     const project = this.projectRepository.create({
-      id: randomUUID(),
+      id,
       name,
       key,
-      description: dto.description?.trim() || null,
+      description,
       isArchived: false,
       isDefault: Boolean(dto.isDefault),
     });
@@ -128,19 +141,39 @@ export class ProjectsService {
     return this.getProjectById(saved.id);
   }
 
-  async updateProject(id: string, dto: { name?: string; key?: string; description?: string; isArchived?: boolean; isDefault?: boolean }): Promise<Project> {
+  async updateProject(
+    id: string,
+    dto: { name?: string; key?: string; description?: string; isArchived?: boolean; isDefault?: boolean },
+    updateDetails?: (projectId: string, details: ProjectDetails) => Promise<void>,
+    updateDefault?: (projectId: string, isDefault: boolean) => Promise<void>,
+  ): Promise<Project> {
     const project = await this.getProjectById(id);
+    const details: ProjectDetails = {};
 
     if (typeof dto.name === "string") {
       const name = dto.name.trim();
       if (!name) throw new HttpError(400, "PROJECT_VALIDATION", "Project name cannot be empty");
-      project.name = name;
+      details.name = name;
     }
+    if (typeof dto.description === "string") details.description = dto.description.trim() || null;
+    if (updateDetails && !project.isDefault && dto.isArchived === undefined && dto.isDefault === undefined) {
+      const rustDetails = { ...details };
+      if (typeof dto.key === "string") rustDetails.key = dto.key;
+      if (rustDetails.name !== undefined || rustDetails.description !== undefined || rustDetails.key !== undefined) {
+        await updateDetails(project.id, rustDetails);
+        return this.getProjectById(project.id);
+      }
+    }
+    if (
+      updateDefault && typeof dto.isDefault === "boolean" && dto.isArchived === undefined
+      && dto.key === undefined && details.name === undefined && details.description === undefined
+    ) {
+      await updateDefault(project.id, dto.isDefault);
+      return this.getProjectById(project.id);
+    }
+    Object.assign(project, details);
     if (typeof dto.key === "string") {
       project.key = await this.ensureUniqueKey(this.slugifyKey(dto.key), project.id);
-    }
-    if (typeof dto.description === "string") {
-      project.description = dto.description.trim() || null;
     }
     if (typeof dto.isArchived === "boolean") {
       if (project.isDefault && dto.isArchived) throw new HttpError(400, "PROJECT_VALIDATION", "Default project cannot be archived");
@@ -160,7 +193,9 @@ export class ProjectsService {
         .execute();
     }
 
-    return this.getProjectById(saved.id);
+    return saved.isArchived
+      ? this.getProjectByIdIncludingArchived(saved.id)
+      : this.getProjectById(saved.id);
   }
 
   async archiveProject(id: string): Promise<Project> {
@@ -168,8 +203,8 @@ export class ProjectsService {
     if (project.isDefault) throw new HttpError(400, "PROJECT_VALIDATION", "Default project cannot be archived");
     project.isArchived = true;
     project.isDefault = false;
-    await this.projectRepository.save(project);
-    return this.getProjectById(project.id);
+    const saved = await this.projectRepository.save(project);
+    return this.getProjectByIdIncludingArchived(saved.id);
   }
 
   async deleteProjectPermanently(id: string): Promise<Project> {

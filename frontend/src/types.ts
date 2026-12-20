@@ -44,6 +44,7 @@ export interface UserProjectAccess {
 }
 
 export interface AiAnalysisCapabilitiesResponse {
+  bundledEntitlements?: string[]
   features: Record<string, { enabled: boolean; reason?: string }>
   license: null | {
     customer: string

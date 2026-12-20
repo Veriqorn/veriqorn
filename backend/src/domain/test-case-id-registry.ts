@@ -59,45 +59,31 @@ export class TestCaseIdRegistryService {
 
   async observe(projectId: string, testCaseId: string, testIdentity: string, testName?: string): Promise<TestCaseIdObservation> {
     const id = normalize(testCaseId);
-    if (!isNumericTestCaseId(id)) {
-      throw new Error("Test case ID must contain digits only");
-    }
+    if (!isNumericTestCaseId(id)) throw new Error("Test case ID must contain digits only");
     const identity = normalize(testIdentity);
-    const now = new Date();
-    let record = await this.repository.findOneBy({ projectId, testCaseId: id });
-    if (!record) {
-      try {
-        record = await this.repository.save(this.repository.create({
-          projectId, testCaseId: id, testIdentity: identity, testName: testName ? normalize(testName) : null,
-          status: "claimed", claimedAt: now, lastSeenAt: now, conflictCount: 0,
-        }));
-      } catch {
-        // A competing importer may have made the first claim. Re-read and apply normal conflict handling.
-        record = await this.repository.findOneByOrFail({ projectId, testCaseId: id });
-      }
-    }
-
-    if (record.testIdentity === identity) {
-      // Keep a prior conflict visible in the registry even when the legitimate owner runs again.
-      record.status = record.conflictCount > 0 ? "conflicted" : "claimed";
-      record.claimedAt ??= now;
-      record.lastSeenAt = now;
-      if (testName) record.testName = normalize(testName);
-      await this.repository.save(record);
-      return { status: "claimed", ownerIdentity: identity };
-    }
-
-    record.status = "conflicted";
-    record.lastSeenAt = now;
-    record.lastConflictAt = now;
-    record.conflictCount += 1;
-    record.lastConflictingIdentity = identity;
-    record.lastConflictingName = testName ? normalize(testName) : null;
-    await this.repository.save(record);
-    return { status: "conflict", ownerIdentity: record.testIdentity };
+    const name = testName ? normalize(testName) : null;
+    const rows = await this.dataSource.query(
+      `INSERT INTO test_case_id_registry ("projectId", "testCaseId", "testIdentity", "testName", status, "claimedAt", "lastSeenAt", "conflictCount")
+       VALUES ($1, $2, $3, $4, 'claimed', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
+       ON CONFLICT ("projectId", "testCaseId") DO UPDATE SET
+         status = CASE WHEN test_case_id_registry."testIdentity" = $3 THEN CASE WHEN test_case_id_registry."conflictCount" > 0 THEN 'conflicted' ELSE 'claimed' END ELSE 'conflicted' END,
+         "claimedAt" = CASE WHEN test_case_id_registry."testIdentity" = $3 THEN COALESCE(test_case_id_registry."claimedAt", CURRENT_TIMESTAMP) ELSE test_case_id_registry."claimedAt" END,
+         "lastSeenAt" = CURRENT_TIMESTAMP,
+         "testName" = CASE WHEN test_case_id_registry."testIdentity" = $3 AND $4::text IS NOT NULL THEN $4 ELSE test_case_id_registry."testName" END,
+         "conflictCount" = test_case_id_registry."conflictCount" + CASE WHEN test_case_id_registry."testIdentity" = $3 THEN 0 ELSE 1 END,
+         "lastConflictingIdentity" = CASE WHEN test_case_id_registry."testIdentity" = $3 THEN test_case_id_registry."lastConflictingIdentity" ELSE $3 END,
+         "lastConflictingName" = CASE WHEN test_case_id_registry."testIdentity" = $3 THEN test_case_id_registry."lastConflictingName" ELSE $4 END,
+         "lastConflictAt" = CASE WHEN test_case_id_registry."testIdentity" = $3 THEN test_case_id_registry."lastConflictAt" ELSE CURRENT_TIMESTAMP END,
+         "updatedAt" = CURRENT_TIMESTAMP
+       RETURNING "testIdentity" AS owner`,
+      [projectId, id, identity, name],
+    ) as Array<{ owner: string }>;
+    const ownerIdentity = rows[0]?.owner;
+    if (typeof ownerIdentity !== "string") throw new Error("Test case ID observation returned an invalid owner");
+    return { status: ownerIdentity === identity ? "claimed" : "conflict", ownerIdentity };
   }
 
   async list(projectId: string, status?: TestCaseIdRegistryStatus): Promise<TestCaseIdRegistry[]> {
-    return this.repository.find({ where: { projectId, ...(status ? { status } : {}) }, order: { updatedAt: "DESC" } });
+    return this.repository.find({ where: { projectId, ...(status ? { status } : {}) }, order: { updatedAt: "DESC", id: "ASC" } });
   }
 }

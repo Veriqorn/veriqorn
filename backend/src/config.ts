@@ -63,6 +63,73 @@ export type AppConfig = {
   databaseSsl: boolean;
   extensionsManifestPath?: string;
   extensionsRoot?: string;
+  rustRunsUrl?: string;
+  rustRunsToken?: string;
+  rustWritesEnabled?: boolean;
+  rustAllureScalarsEnabled?: boolean;
+  rustAllureResultsEnabled?: boolean;
+  rustAllureStepsEnabled?: boolean;
+  rustAllureAttachmentReferencesEnabled?: boolean;
+  rustAllureObjectMetadataEnabled?: boolean;
+  rustAllureInlineContentEnabled?: boolean;
+  rustAllureResultAttachmentsEnabled?: boolean;
+  rustAllureMergeDeleteEnabled?: boolean;
+  rustRunResultsEnabled?: boolean;
+  rustSettingsBrandingLogoReadEnabled?: boolean;
+  rustRunAttachmentReadsEnabled?: boolean;
+  rustAiFailureSynthesisEnabled?: boolean;
+  rustAiFailureReplyEnabled?: boolean;
+  rustAiFailurePromptEnabled?: boolean;
+  rustAiIndexChunksEnabled?: boolean;
+  rustAiIndexCatalogReadsEnabled?: boolean;
+  rustAiIndexCatalogPairReadsEnabled?: boolean;
+  rustAiIndexCatalogWritesEnabled?: boolean;
+  aiIndexCatalogAtomicPublishEnabled?: boolean;
+  aiIndexCatalogSettingsLockEnabled?: boolean;
+  rustAiIndexDocFrequencyEnabled?: boolean;
+  rustAiIndexPathHintScoreEnabled?: boolean;
+  rustAiRetrievalPathHintBoostEnabled?: boolean;
+  rustAiRetrievalSymbolHintBoostEnabled?: boolean;
+  rustAiIndexJobShadowEnabled?: boolean;
+  rustAiIndexJobStoreEnabled?: boolean;
+  rustAiIndexJobEnqueueEnabled?: boolean;
+  rustAiIndexJobTerminalEnabled?: boolean;
+  rustAiIndexTokensEnabled?: boolean;
+  rustAiRetrievalScoreEnabled?: boolean;
+  rustAiResultReadsEnabled?: boolean;
+  rustAiResultWritesEnabled?: boolean;
+  rustKbArticleReadsEnabled?: boolean;
+  rustKbCategoryReadsEnabled?: boolean;
+  rustKbArticleListReadsEnabled?: boolean;
+  rustKbStatusReadsEnabled?: boolean;
+  rustKbGenerationJobReadsEnabled?: boolean;
+  rustCoverageInventoryReadsEnabled?: boolean;
+  rustCoverageRecommendationsReadsEnabled?: boolean;
+  rustCoverageSummaryEnabled?: boolean;
+  rustCoverageBreakdownEnabled?: boolean;
+  rustCoverageModuleBreakdownEnabled?: boolean;
+  rustCoverageGapsEnabled?: boolean;
+  rustCoverageRecommendationWritesEnabled?: boolean;
+  rustCoverageInventoryWritesEnabled?: boolean;
+  rustCoverageInventoryRebuildEnabled?: boolean;
+  rustAuthSessionReadsEnabled?: boolean;
+  rustAuthApiKeyReadsEnabled?: boolean;
+  rustAuthApiKeyTouchesEnabled?: boolean;
+  rustProjectAccessReadsEnabled?: boolean;
+  rustProjectMembershipWritesEnabled?: boolean;
+  rustProjectListEnabled?: boolean;
+  rustProjectCreateEnabled?: boolean;
+  rustProjectDetailsWriteEnabled?: boolean;
+  rustProjectArchiveWritesEnabled?: boolean;
+  rustProjectDefaultWriteEnabled?: boolean;
+  rustProjectPermanentDeleteEnabled?: boolean;
+  rustChatNativeEnabled?: boolean;
+  rustRerunDispatchWritesEnabled?: boolean;
+  rustApiKeyWritesEnabled?: boolean;
+  rustAccountWritesEnabled?: boolean;
+  rustAuthJwtEnabled?: boolean;
+  rustAuthJwtIssueEnabled?: boolean;
+  rustNotificationMessageEnabled?: boolean;
 };
 
 const entities = [
@@ -92,6 +159,51 @@ const parseBoolean = (value: string | undefined, defaultValue: boolean): boolean
 
   return ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());
 };
+
+export const resolveRustNotificationMessageEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAiFailurePromptEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAiIndexChunksEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAiIndexCatalogReadsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAiIndexCatalogPairReadsEnabled = (value?: string): boolean => value === "true";
+export const resolveRustAiIndexCatalogWritesEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveAiIndexCatalogAtomicPublishEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveAiIndexCatalogSettingsLockEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAiIndexDocFrequencyEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAiIndexPathHintScoreEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAiRetrievalPathHintBoostEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAiRetrievalSymbolHintBoostEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAiIndexJobShadowEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAiIndexJobStoreEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAiIndexJobEnqueueEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAiIndexJobTerminalEnabled = (value?: string): boolean => value === "true";
+export const resolveRustAllureResultsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAllureStepsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAllureAttachmentReferencesEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAllureObjectMetadataEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAllureInlineContentEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAllureResultAttachmentsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAllureMergeDeleteEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustAllureScalarsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustRunResultsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustSettingsBrandingLogoReadEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustProjectArchiveWritesEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustProjectDefaultWriteEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustProjectPermanentDeleteEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustChatNativeEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustKbArticleReadsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustKbCategoryReadsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustKbArticleListReadsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustKbStatusReadsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustKbGenerationJobReadsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustCoverageInventoryReadsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustCoverageRecommendationsReadsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustCoverageSummaryEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustCoverageBreakdownEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustCoverageModuleBreakdownEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustCoverageGapsEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustCoverageRecommendationWritesEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustCoverageInventoryWritesEnabled = (value?: string): boolean => parseBoolean(value, false);
+export const resolveRustCoverageInventoryRebuildEnabled = (value?: string): boolean => parseBoolean(value, false);
 
 const parseNumber = (value: string | undefined, defaultValue: number): number => {
   if (!value) {
@@ -165,6 +277,27 @@ export const resolveMigrationsGlob = (
   return resolve(migrationsDir, "*{.ts,.js}");
 };
 
+export const resolveRustRunsConfig = (rawUrl?: string, rawToken?: string) => {
+  const rustRunsUrl = rawUrl?.trim().replace(/\/+$/, "") || undefined;
+  const rustRunsToken = rawToken?.trim() || undefined;
+  if (Boolean(rustRunsUrl) !== Boolean(rustRunsToken)) {
+    throw new Error("RUST_RUNS_URL and RUST_RUNS_TOKEN must be configured together");
+  }
+  if (rustRunsUrl) {
+    const parsed = new URL(rustRunsUrl);
+    if (
+      !["http:", "https:"].includes(parsed.protocol) ||
+      parsed.username || parsed.password || parsed.search || parsed.hash ||
+      parsed.pathname !== "/" || parsed.hostname !== "127.0.0.1"
+    ) {
+      throw new Error("RUST_RUNS_URL must be a loopback HTTP(S) origin at 127.0.0.1");
+    }
+    if (rustRunsToken!.length < 32) {
+      throw new Error("RUST_RUNS_TOKEN must contain at least 32 characters");
+    }
+  }
+  return { rustRunsUrl, rustRunsToken };
+};
 export const loadConfig = (): AppConfig => {
   const projectRoot = resolve(import.meta.dir, "..");
   const workspaceRoot = resolve(projectRoot, "..");
@@ -206,6 +339,24 @@ export const loadConfig = (): AppConfig => {
   const bootstrapAdminPassword = process.env.BACKEND_BOOTSTRAP_ADMIN_PASSWORD || undefined;
   assertBootstrapCredentials(bootstrapAdminEmail, bootstrapAdminPassword);
 
+  const { rustRunsUrl, rustRunsToken } = resolveRustRunsConfig(
+    process.env.RUST_RUNS_URL,
+    process.env.RUST_RUNS_TOKEN,
+  );
+  const rustAiIndexJobEnqueueEnabled = resolveRustAiIndexJobEnqueueEnabled(
+    process.env.RUST_AI_INDEX_JOB_ENQUEUE_ENABLED,
+  );
+  if (rustAiIndexJobEnqueueEnabled && (!rustRunsUrl || !rustRunsToken)) {
+    throw new Error("RUST_AI_INDEX_JOB_ENQUEUE_ENABLED requires RUST_RUNS_URL and RUST_RUNS_TOKEN");
+  }
+  const rustAiIndexJobTerminalEnabled = resolveRustAiIndexJobTerminalEnabled(process.env.RUST_AI_INDEX_JOB_TERMINAL_ENABLED);
+  if (rustAiIndexJobTerminalEnabled && (!rustRunsUrl || !rustRunsToken)) {
+    throw new Error("RUST_AI_INDEX_JOB_TERMINAL_ENABLED requires RUST_RUNS_URL and RUST_RUNS_TOKEN");
+  }
+  const rustAiIndexCatalogPairReadsEnabled = resolveRustAiIndexCatalogPairReadsEnabled(process.env.RUST_AI_INDEX_CATALOG_PAIR_READ_ENABLED);
+  if (rustAiIndexCatalogPairReadsEnabled && (!rustRunsUrl || !rustRunsToken)) {
+    throw new Error("RUST_AI_INDEX_CATALOG_PAIR_READ_ENABLED requires RUST_RUNS_URL and RUST_RUNS_TOKEN");
+  }
   return {
     port: parseNumber(process.env.PORT, 3001),
     databaseUrl,
@@ -246,6 +397,72 @@ export const loadConfig = (): AppConfig => {
     updateAgentUrl: process.env.PLATFORM_UPDATE_AGENT_URL?.trim().replace(/\/+$/, "") || undefined,
     updateAgentToken: process.env.PLATFORM_UPDATE_AGENT_TOKEN?.trim() || undefined,
     databaseSsl: parseBoolean(process.env.DATABASE_SSL, false),
+    ...(rustRunsUrl && rustRunsToken ? { rustRunsUrl, rustRunsToken } : {}),
+    rustWritesEnabled: parseBoolean(process.env.RUST_WRITES_ENABLED, false),
+    rustAllureScalarsEnabled: resolveRustAllureScalarsEnabled(process.env.RUST_ALLURE_SCALARS_ENABLED),
+    rustAllureResultsEnabled: resolveRustAllureResultsEnabled(process.env.RUST_ALLURE_RESULTS_ENABLED),
+    rustAllureStepsEnabled: resolveRustAllureStepsEnabled(process.env.RUST_ALLURE_STEPS_ENABLED),
+    rustAllureAttachmentReferencesEnabled: resolveRustAllureAttachmentReferencesEnabled(process.env.RUST_ALLURE_ATTACHMENT_REFERENCES_ENABLED),
+    rustAllureObjectMetadataEnabled: resolveRustAllureObjectMetadataEnabled(process.env.RUST_ALLURE_OBJECT_METADATA_ENABLED),
+    rustAllureInlineContentEnabled: resolveRustAllureInlineContentEnabled(process.env.RUST_ALLURE_INLINE_CONTENT_ENABLED),
+    rustAllureResultAttachmentsEnabled: resolveRustAllureResultAttachmentsEnabled(process.env.RUST_ALLURE_RESULT_ATTACHMENTS_ENABLED),
+    rustAllureMergeDeleteEnabled: resolveRustAllureMergeDeleteEnabled(process.env.RUST_ALLURE_MERGE_DELETE_ENABLED),
+    rustRunResultsEnabled: resolveRustRunResultsEnabled(process.env.RUST_RUN_RESULTS_ENABLED),
+    rustSettingsBrandingLogoReadEnabled: resolveRustSettingsBrandingLogoReadEnabled(process.env.RUST_SETTINGS_BRANDING_LOGO_READ_ENABLED),
+    rustRunAttachmentReadsEnabled: parseBoolean(process.env.RUST_RUN_ATTACHMENT_READS_ENABLED, false),
+    rustAiFailureSynthesisEnabled: parseBoolean(process.env.RUST_AI_FAILURE_SYNTHESIS_ENABLED, false),
+    rustAiFailureReplyEnabled: parseBoolean(process.env.RUST_AI_FAILURE_REPLY_ENABLED, false),
+    rustAiFailurePromptEnabled: resolveRustAiFailurePromptEnabled(process.env.RUST_AI_FAILURE_PROMPT_ENABLED),
+    rustAiIndexChunksEnabled: resolveRustAiIndexChunksEnabled(process.env.RUST_AI_INDEX_CHUNKS_ENABLED),
+    rustAiIndexCatalogReadsEnabled: resolveRustAiIndexCatalogReadsEnabled(process.env.RUST_AI_INDEX_CATALOG_READS_ENABLED),
+    rustAiIndexCatalogPairReadsEnabled,
+    rustAiIndexCatalogWritesEnabled: resolveRustAiIndexCatalogWritesEnabled(process.env.RUST_AI_INDEX_CATALOG_WRITES_ENABLED),
+    aiIndexCatalogAtomicPublishEnabled: resolveAiIndexCatalogAtomicPublishEnabled(process.env.AI_INDEX_CATALOG_ATOMIC_PUBLISH_ENABLED),
+    aiIndexCatalogSettingsLockEnabled: resolveAiIndexCatalogSettingsLockEnabled(process.env.AI_INDEX_CATALOG_SETTINGS_LOCK_ENABLED),
+    rustAiIndexDocFrequencyEnabled: resolveRustAiIndexDocFrequencyEnabled(process.env.RUST_AI_INDEX_DOC_FREQUENCY_ENABLED),
+    rustAiIndexPathHintScoreEnabled: resolveRustAiIndexPathHintScoreEnabled(process.env.RUST_AI_INDEX_PATH_HINT_SCORE_ENABLED),
+    rustAiRetrievalPathHintBoostEnabled: resolveRustAiRetrievalPathHintBoostEnabled(process.env.RUST_AI_RETRIEVAL_PATH_HINT_BOOST_ENABLED),
+    rustAiRetrievalSymbolHintBoostEnabled: resolveRustAiRetrievalSymbolHintBoostEnabled(process.env.RUST_AI_RETRIEVAL_SYMBOL_HINT_BOOST_ENABLED),
+    rustAiIndexJobShadowEnabled: resolveRustAiIndexJobShadowEnabled(process.env.RUST_AI_INDEX_JOB_SHADOW_ENABLED),
+    rustAiIndexJobStoreEnabled: resolveRustAiIndexJobStoreEnabled(process.env.RUST_AI_INDEX_JOB_STORE_ENABLED),
+    rustAiIndexJobEnqueueEnabled,
+    rustAiIndexJobTerminalEnabled,
+    rustAiIndexTokensEnabled: parseBoolean(process.env.RUST_AI_INDEX_TOKENS_ENABLED, false),
+    rustAiRetrievalScoreEnabled: parseBoolean(process.env.RUST_AI_RETRIEVAL_SCORE_ENABLED, false),
+    rustAiResultReadsEnabled: parseBoolean(process.env.RUST_AI_RESULT_READS_ENABLED, false),
+    rustAiResultWritesEnabled: parseBoolean(process.env.RUST_AI_RESULT_WRITES_ENABLED, false),
+    rustKbArticleReadsEnabled: resolveRustKbArticleReadsEnabled(process.env.RUST_KB_ARTICLE_READS_ENABLED),
+    rustKbCategoryReadsEnabled: resolveRustKbCategoryReadsEnabled(process.env.RUST_KB_CATEGORY_READS_ENABLED),
+    rustKbArticleListReadsEnabled: resolveRustKbArticleListReadsEnabled(process.env.RUST_KB_ARTICLE_LIST_READS_ENABLED),
+    rustKbStatusReadsEnabled: resolveRustKbStatusReadsEnabled(process.env.RUST_KB_STATUS_READS_ENABLED),
+    rustKbGenerationJobReadsEnabled: resolveRustKbGenerationJobReadsEnabled(process.env.RUST_KB_GENERATION_JOB_READS_ENABLED),
+    rustCoverageInventoryReadsEnabled: resolveRustCoverageInventoryReadsEnabled(process.env.RUST_COVERAGE_INVENTORY_READS_ENABLED),
+    rustCoverageRecommendationsReadsEnabled: resolveRustCoverageRecommendationsReadsEnabled(process.env.RUST_COVERAGE_RECOMMENDATIONS_READS_ENABLED),
+    rustCoverageSummaryEnabled: resolveRustCoverageSummaryEnabled(process.env.RUST_COVERAGE_SUMMARY_ENABLED),
+    rustCoverageBreakdownEnabled: resolveRustCoverageBreakdownEnabled(process.env.RUST_COVERAGE_BREAKDOWN_ENABLED),
+    rustCoverageModuleBreakdownEnabled: resolveRustCoverageModuleBreakdownEnabled(process.env.RUST_COVERAGE_MODULE_BREAKDOWN_ENABLED),
+    rustCoverageGapsEnabled: resolveRustCoverageGapsEnabled(process.env.RUST_COVERAGE_GAPS_ENABLED),
+    rustCoverageRecommendationWritesEnabled: resolveRustCoverageRecommendationWritesEnabled(process.env.RUST_COVERAGE_RECOMMENDATION_WRITES_ENABLED),
+    rustCoverageInventoryWritesEnabled: resolveRustCoverageInventoryWritesEnabled(process.env.RUST_COVERAGE_INVENTORY_WRITES_ENABLED),
+    rustCoverageInventoryRebuildEnabled: resolveRustCoverageInventoryRebuildEnabled(process.env.RUST_COVERAGE_INVENTORY_REBUILD_ENABLED),
+    rustAuthSessionReadsEnabled: parseBoolean(process.env.RUST_AUTH_SESSION_READS_ENABLED, false),
+    rustAuthApiKeyReadsEnabled: parseBoolean(process.env.RUST_AUTH_API_KEY_READS_ENABLED, false),
+    rustAuthApiKeyTouchesEnabled: parseBoolean(process.env.RUST_AUTH_API_KEY_TOUCHES_ENABLED, false),
+    rustProjectAccessReadsEnabled: parseBoolean(process.env.RUST_PROJECT_ACCESS_READS_ENABLED, false),
+    rustProjectMembershipWritesEnabled: parseBoolean(process.env.RUST_PROJECT_MEMBERSHIP_WRITES_ENABLED, false),
+    rustProjectListEnabled: parseBoolean(process.env.RUST_PROJECT_LIST_ENABLED, false),
+    rustProjectCreateEnabled: parseBoolean(process.env.RUST_PROJECT_CREATE_ENABLED, false),
+    rustProjectDetailsWriteEnabled: parseBoolean(process.env.RUST_PROJECT_DETAILS_WRITE_ENABLED, false),
+    rustProjectArchiveWritesEnabled: resolveRustProjectArchiveWritesEnabled(process.env.RUST_PROJECT_ARCHIVE_WRITES_ENABLED),
+    rustProjectDefaultWriteEnabled: resolveRustProjectDefaultWriteEnabled(process.env.RUST_PROJECT_DEFAULT_WRITE_ENABLED),
+    rustProjectPermanentDeleteEnabled: resolveRustProjectPermanentDeleteEnabled(process.env.RUST_PROJECT_PERMANENT_DELETE_ENABLED),
+    rustChatNativeEnabled: resolveRustChatNativeEnabled(process.env.RUST_CHAT_NATIVE_ENABLED),
+    rustRerunDispatchWritesEnabled: parseBoolean(process.env.RUST_RERUN_DISPATCH_WRITES_ENABLED, false),
+    rustApiKeyWritesEnabled: parseBoolean(process.env.RUST_API_KEY_WRITES_ENABLED, false),
+    rustAccountWritesEnabled: parseBoolean(process.env.RUST_ACCOUNT_WRITES_ENABLED, false),
+    rustAuthJwtEnabled: parseBoolean(process.env.RUST_AUTH_JWT_ENABLED, false),
+    rustAuthJwtIssueEnabled: parseBoolean(process.env.RUST_AUTH_JWT_ISSUE_ENABLED, false),
+    rustNotificationMessageEnabled: resolveRustNotificationMessageEnabled(process.env.RUST_NOTIFICATION_MESSAGE_ENABLED),
     extensionsManifestPath: process.env.VERIQORN_EXTENSIONS_MANIFEST?.trim()
       ? resolve(projectRoot, process.env.VERIQORN_EXTENSIONS_MANIFEST.trim())
       : existsSync(defaultExtensionsManifestPath)

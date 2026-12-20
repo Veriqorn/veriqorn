@@ -2,7 +2,9 @@ import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto'
 
 import { afterEach, describe, expect, test } from 'bun:test'
 
-import { canonicalize, EntitlementService } from '../src/entitlements'
+import { aiCapabilitiesSchema } from '@veriqorn/contracts'
+
+import { canonicalize, EntitlementService, resolveBundledEntitlements } from '../src/entitlements'
 import { InstallationIdentityService } from '../src/installation-identity'
 import { createTestApp } from './test-helpers'
 
@@ -18,6 +20,36 @@ const originalKeyRing = process.env.VERIQORN_LICENSE_PUBLIC_KEYS
 afterEach(() => {
   if (originalKeyRing === undefined) delete process.env.VERIQORN_LICENSE_PUBLIC_KEYS
   else process.env.VERIQORN_LICENSE_PUBLIC_KEYS = originalKeyRing
+})
+
+describe('bundled self-hosted entitlements', () => {
+  test('requires every extension listed by the build policy', () => {
+    const grants = { 'enterprise-ai': ['ai.analysis', 'ai.rag'] }
+    expect(resolveBundledEntitlements(undefined, ['enterprise-ai'])).toBeUndefined()
+    expect(resolveBundledEntitlements(grants, ['enterprise-ai'])).toEqual(['ai.analysis', 'ai.rag'])
+    expect(() => resolveBundledEntitlements(grants, [])).toThrow("Bundled extension 'enterprise-ai' is missing")
+  })
+
+  test('uses bundled capabilities without exposing or replacing a stored license', async () => {
+    const settings = new SettingsStub()
+    await settings.set('veriqornLicense', 'legacy-license')
+    const entitlements = new EntitlementService(new InstallationIdentityService(settings), settings, ['ai.analysis'])
+
+    await expect(entitlements.assert('ai.analysis')).resolves.toBeUndefined()
+    await expect(entitlements.assert('ai.rag')).rejects.toThrow('entitlement is required')
+    await expect(entitlements.limit('ai.analysis')).resolves.toBeNull()
+    expect(aiCapabilitiesSchema.parse(await entitlements.getAiCapabilities())).toMatchObject({
+      mode: 'open_self_hosted',
+      status: 'bundled',
+      licensed: false,
+      license: null,
+      bundledEntitlements: ['ai.analysis'],
+      features: { analysis: { enabled: true }, retrieval: { enabled: false } },
+    })
+    await expect(entitlements.getActivationRequest()).rejects.toThrow('does not require activation')
+    await expect(entitlements.activate({})).resolves.toMatchObject({ success: false })
+    await expect(settings.get('veriqornLicense')).resolves.toBe('legacy-license')
+  })
 })
 
 describe('product entitlement license v3', () => {

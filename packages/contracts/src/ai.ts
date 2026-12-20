@@ -6,9 +6,9 @@ export const aiConnectorTypeSchema = z.enum(['repository', 'kibana', 'logs', 'tr
 
 export const repositorySourceTypeSchema = z.enum(['local', 'network', 'github', 'gitlab', 'bitbucket', 'azure-devops'])
 
-export const aiAnalysisEditionModeSchema = z.enum(['oss_stub', 'pro_self_hosted'])
+export const aiAnalysisEditionModeSchema = z.enum(['oss_stub', 'pro_self_hosted', 'open_self_hosted'])
 
-export const aiAnalysisStatusSchema = z.enum(['stub', 'licensed', 'invalid', 'expired'])
+export const aiAnalysisStatusSchema = z.enum(['stub', 'licensed', 'invalid', 'expired', 'bundled'])
 
 export const aiFeatureAvailabilitySchema = z.object({
   enabled: z.boolean(),
@@ -32,6 +32,7 @@ export const aiLicenseSummarySchema = z.object({
 })
 
 export const aiCapabilitiesSchema = z.object({
+  bundledEntitlements: z.array(z.string()).optional(),
   features: aiCapabilitiesFeaturesSchema,
   license: aiLicenseSummarySchema.nullable(),
   licensed: z.boolean(),

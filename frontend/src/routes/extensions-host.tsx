@@ -49,10 +49,10 @@ function ExtensionsHostPage() {
     licenseConfigQuery.data?.mode === 'pro_self_hosted' &&
     licenseConfigQuery.data?.hasStoredLicense === true
   const isProLicensed = Boolean(capabilitiesQuery.data?.licensed) || hasStoredProConfig
-  if (!isFrontendContributionEntitled(route.requiredEntitlement, isProLicensed)) {
+  if (!isFrontendContributionEntitled(route.requiredEntitlement, isProLicensed, capabilitiesQuery.data?.bundledEntitlements)) {
     return (
       <div className="p-6">
-        <h1 className="text-lg font-semibold">Enterprise license required</h1>
+        <h1 className="text-lg font-semibold">{capabilitiesQuery.data?.mode === 'open_self_hosted' ? 'Feature unavailable' : 'Enterprise license required'}</h1>
         <p className="mt-2 text-sm text-muted-foreground">
           This extension is installed, but its required entitlement is not active for this installation.
         </p>

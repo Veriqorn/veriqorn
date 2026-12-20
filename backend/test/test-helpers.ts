@@ -75,6 +75,8 @@ export const createTestConfig = (overrides: Partial<AppConfig> = {}): AppConfig 
   traceTokenTtlSeconds: 300,
   bootstrapEmptyDatabase: true,
   runMigrations: false,
+  aiIndexCatalogAtomicPublishEnabled: false,
+  aiIndexCatalogSettingsLockEnabled: false,
   platformVersion: "test",
   updateAgentUrl: undefined,
   updateAgentToken: undefined,

@@ -9,6 +9,12 @@ describe('frontend extension registry', () => {
     expect(isFrontendContributionEntitled('ai.kb', true)).toBe(true)
   })
 
+  test('checks the bundled capabilities without a signed-license fallback', () => {
+    expect(isFrontendContributionEntitled('ai.analysis', false, ['ai.analysis'])).toBe(true)
+    expect(isFrontendContributionEntitled('ai.rag', true, ['ai.analysis'])).toBe(false)
+    expect(isFrontendContributionEntitled(undefined, false, [])).toBe(true)
+  })
+
   test('orders result-detail contributions without exposing extension internals', () => {
     const component = () => null
     const contributions = resultDetailContributions([{

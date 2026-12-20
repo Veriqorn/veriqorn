@@ -31,7 +31,7 @@ COPY frontend/package.json ./frontend/package.json
 COPY packages/contracts/package.json ./packages/contracts/package.json
 COPY packages/extension-sdk/package.json ./packages/extension-sdk/package.json
 
-RUN bun install --frozen-lockfile --production
+RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile --production
 
 # TypeScript's platform compiler binary is a development-only tool. It is not
 # needed to run the Bun backend and is removed so it cannot expand the

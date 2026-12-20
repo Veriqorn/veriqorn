@@ -145,6 +145,9 @@ export interface DispatchResult {
   responseBody?: unknown;
 }
 
+export type RerunDispatchWrite = Pick<TestRerunJob,
+  "status" | "message" | "startedAt" | "completedAt" | "metadata" | "updatedAt">;
+
 const postJson = async (url: string, allowedHosts: string[], body: unknown, headers: Record<string, string> = {}, timeoutMs = 10_000): Promise<Response> => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -269,6 +272,8 @@ export class RerunsService {
     body: CreateTestRerunJobInput;
     requestedByUserId: string;
     projectId?: string;
+    persistJob?: (fields: Partial<TestRerunJob>) => Promise<string>;
+    persistDispatch?: (projectId: string, jobId: string, update: RerunDispatchWrite) => Promise<void>;
   }): Promise<TestRerunJobResponse> {
     const parentRunId = typeof input.parentRunId === "string" ? Number.parseInt(input.parentRunId, 10) : input.parentRunId;
     if (!Number.isInteger(parentRunId) || parentRunId <= 0) {
@@ -319,20 +324,25 @@ export class RerunsService {
     if (input.body.metadata) createFields.metadata = input.body.metadata;
 
     const created = this.jobRepo.create(createFields);
-    const saved = await this.jobRepo.save(created);
-
-    const itemRows = selectors.map((selector) =>
-      this.itemRepo.create({
-        rerunJobId: saved.id,
-        selectorKind: selector.kind,
-        selectorValue: selector.value,
-        ...(selector.testResultId ? { testResultId: selector.testResultId } : {}),
-        status: "queued",
-        createdAt: now,
-        updatedAt: now,
-      }),
-    );
-    await this.itemRepo.save(itemRows);
+    let saved: TestRerunJob;
+    if (input.persistJob) {
+      created.id = await input.persistJob(createFields);
+      saved = created;
+    } else {
+      saved = await this.jobRepo.save(created);
+      const itemRows = selectors.map((selector) =>
+        this.itemRepo.create({
+          rerunJobId: saved.id,
+          selectorKind: selector.kind,
+          selectorValue: selector.value,
+          ...(selector.testResultId ? { testResultId: selector.testResultId } : {}),
+          status: "queued",
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+      await this.itemRepo.save(itemRows);
+    }
 
     if (profile && profile.enabled !== false) {
       const { args, selectorExpression } = mapSelectorsToCommandArgs(framework, selectors);
@@ -354,7 +364,11 @@ export class RerunsService {
         },
       };
       saved.updatedAt = new Date();
-      await this.jobRepo.save(saved);
+      if (input.persistDispatch) {
+        await input.persistDispatch(scopedProjectId, saved.id, saved);
+      } else {
+        await this.jobRepo.save(saved);
+      }
     }
 
     const refreshed = await this.getJobScoped(saved.id, scopedProjectId);

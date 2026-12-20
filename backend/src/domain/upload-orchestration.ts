@@ -10,12 +10,13 @@ export interface ImportFromDirectoryParams {
   directoryPath: string;
   testRunId: number;
   parentRunId?: string;
+  projectId?: string;
   source: string;
 }
 
 // Interface matching AllureImportService methods used by this orchestrator
 interface AllureImportAdapter {
-  deleteResultsByName(testRunId: number, names: string[]): Promise<number>;
+  deleteResultsByName(testRunId: number, names: string[], projectId?: string): Promise<number>;
   importFromDirectory(directoryPath: string, testRunId: number, ignored: undefined, diagnostics: IngestionDiagnostics): Promise<void>;
 }
 
@@ -56,7 +57,7 @@ export class UploadOrchestrationService {
     return { dirFiles, resultFiles };
   }
 
-  async deleteOldResultsFromDirectory(directoryPath: string, testRunId: number): Promise<void> {
+  async deleteOldResultsFromDirectory(directoryPath: string, testRunId: number, projectId?: string): Promise<void> {
     const files = fs.readdirSync(directoryPath);
     const resultFiles = files.filter((f) => f.endsWith("-result.json") || f.endsWith("result.json"));
     const testNames: string[] = [];
@@ -68,14 +69,14 @@ export class UploadOrchestrationService {
       } catch { /* skip unparseable */ }
     }
     if (testNames.length > 0) {
-      await this.allureImportService.deleteResultsByName(testRunId, testNames);
+      await this.allureImportService.deleteResultsByName(testRunId, testNames, projectId);
     }
   }
 
   async importFromDirectory(params: ImportFromDirectoryParams, diagnostics: IngestionDiagnostics): Promise<void> {
     this.scanAndValidateDirectory(params.directoryPath, diagnostics);
     if (params.parentRunId) {
-      await this.deleteOldResultsFromDirectory(params.directoryPath, params.testRunId);
+      await this.deleteOldResultsFromDirectory(params.directoryPath, params.testRunId, params.projectId);
     }
     await this.allureImportService.importFromDirectory(params.directoryPath, params.testRunId, undefined, diagnostics);
   }

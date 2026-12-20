@@ -53,6 +53,7 @@ export type ExtensionSettingsPort = {
 export type ExtensionCompatibilitySettingsPort = {
   get(key: string, projectId?: string): Promise<string | null>
   set(key: string, value: string, projectId?: string): Promise<void>
+  setIfAbsent?(key: string, value: string, projectId?: string): Promise<boolean>
 }
 
 /** Opaque database adapter; the SDK deliberately does not expose TypeORM. */
@@ -79,6 +80,22 @@ export type ExtensionHttpPort = {
   fail(status: number, code: string, message: string): never
 }
 
+export type ExtensionFailureAnalysisWrite = {
+  allureId: string | null
+  summary: string
+  likelyRootCauses: string[]
+  confidence: number
+  evidence: readonly unknown[]
+  warnings: string[]
+  model: string
+}
+
+export type ExtensionParsedFailureAnalysis = {
+  summary: string
+  likelyRootCauses: string[]
+  confidence: number | null
+}
+
 export type ExtensionCorePorts = {
   database: ExtensionDatabasePort
   http: ExtensionHttpPort
@@ -88,6 +105,131 @@ export type ExtensionCorePorts = {
    * the namespaced `settings` port above.
    */
   compatibilitySettings: ExtensionCompatibilitySettingsPort
+  /** Optional local tokenizer for chunks already read from approved repositories. */
+  indexing?: {
+    /** Atomically persist the project-scoped raw summary/full pair before installing a prepared catalog. */
+    publishCatalogPair?(projectId: string, summary: string, full: string): Promise<void>
+    /** Coherent raw pair snapshot; createdOrder is an optional terminal watermark, not a proof of legacy-writer ordering. */
+    getCatalogPairSnapshot?(projectId: string): Promise<{ projectId: string; summary: string; full: string; createdOrder: string | null } | undefined>
+    splitContent?(content: string): Promise<string[] | undefined>
+    tokenizeChunks?(pieces: readonly string[]): Promise<string[][] | undefined>
+    computeDocFrequency?(projectId: string, chunks: readonly (readonly string[])[]): Promise<Array<{ token: string; count: number }> | undefined>
+    scorePathHints?(projectId: string, filePaths: readonly string[], hints: readonly string[]): Promise<number[] | undefined>
+    scoreRetrievalPathHints?(projectId: string, filePaths: readonly string[], hints: readonly string[]): Promise<number[] | undefined>
+    scoreRetrievalSymbolHints?(projectId: string, chunks: readonly { filePath: string; content: string }[], hints: readonly string[]): Promise<number[] | undefined>
+    shadowIndexJobTransition?(request: { projectId: string; jobId: string; sequence: number; before: unknown; event: unknown; expectedAfter: unknown }): Promise<boolean>
+    enqueueAiIndexJob?(request: { projectId: string; jobId: string; repositoryIds?: string[]; state: unknown }): Promise<boolean>
+    finalizeIndexJob?(request: IndexJobTerminalRequest): Promise<IndexJobTerminalReceipt | undefined>
+    getIndexJobTerminal?(projectId: string, jobId: string): Promise<IndexJobTerminalReceipt | undefined>
+    scoreRetrieval?(input: { projectId: string; topK: number; terms: Array<{ token: string; idfBits: string }>; chunks: Array<{ tokens: string[]; boost: number }> }): Promise<Array<{ index: number; relevance: number }> | undefined>
+  }
+  /** Optional local computation for first-party failure analysis. No provider or database access. */
+  failureAnalysis?: {
+    synthesize?(evidence: ReadonlyArray<{ source: string; title: string }>, runId: number): Promise<{
+      summary: string
+      likelyRootCauses: string[]
+    } | undefined>
+    /** Reads only after checking access to the result and obtaining its canonical project and run. */
+    getStored?(projectId: string, runId: number, resultId: string): Promise<unknown | null | undefined>
+    /** Returns false only before dispatch, so a selected writer cannot be retried elsewhere. */
+    saveStored?(projectId: string, runId: number, resultId: string, analysis: ExtensionFailureAnalysisWrite): Promise<boolean>
+    parseProviderReply?(content: string): Promise<ExtensionParsedFailureAnalysis | undefined>
+    buildPrompt?(projectId: string, testRunId: number, resultId: string, input: { testName: string; failureMessage: string; stackTrace: string; evidence: Array<{ source: string; title: string; uri: string; relevanceScore: number; snippet?: string }> }): Promise<string | undefined>
+  }
+  /** Optional project-scoped read for an Enterprise KB article after Core authorizes its project. */
+  knowledgeBase?: {
+    getArticle?(projectId: string, slug: string): Promise<unknown | null | undefined>
+    listCategories?(projectId: string): Promise<Array<{ category: string; count: number }> | undefined>
+    listArticles?(projectId: string, category?: string): Promise<unknown[] | undefined>
+    getStatusSnapshot?(projectId: string): Promise<{
+      articleCount: number
+      lastGeneratedAt: string | null
+      indexVersion: string | null
+    } | undefined>
+  }
+  /** Optional bounded project-scoped aggregate for Enterprise coverage summary calculations. */
+  coverageSummary?: {
+    aggregate(projectId: string): Promise<{
+      weightedCoverageSum: number
+      riskWeightSum: number
+      confidenceWeightedSum: number
+      totalUnits: number
+      coveredUnits: number
+    } | undefined>
+  }
+  /** Optional computed per-unit coverage details for the Enterprise AI extension. */
+  coverageAnalysis?: {
+    rebuildInventory?(input: {
+      projectId: string
+      includeImportedRunResults: boolean
+      indexedTestFiles: number
+      indexedTestUnitIds: string[]
+      generatedAt: string
+      units: Array<{
+        unitId: string
+        unitType: "api_endpoint" | "domain_operation" | "ui_flow"
+        moduleKey: string
+        displayName: string
+        isCritical: boolean
+        testKeywords: string[]
+      }>
+    }): Promise<{
+      projectId: string
+      indexedTestFiles: number
+      totalUnits: number
+      units: Array<{
+        unitId: string
+        unitType: "api_endpoint" | "domain_operation" | "ui_flow"
+        moduleKey: string
+        displayName: string
+        isCritical: boolean
+        evidence: {
+          codePresence: number
+          indexedTestPresence: number
+          testPresence: number
+          executionFreshness: number
+          executionStability: number
+          assertionDepth: number
+          incidentLink: number
+        }
+      }>
+      generatedAt: string
+    }>
+    getBreakdown?(projectId: string): Promise<Array<{
+      unitId: string
+      displayName: string
+      moduleKey: string
+      effectiveCoverage: number
+      riskWeight: number
+      unitConfidence: number
+      evidence: {
+        codePresence: number
+        indexedTestPresence: number
+        testPresence: number
+        executionFreshness: number
+        executionStability: number
+        assertionDepth: number
+        incidentLink: number
+      }
+    }> | undefined>
+    getModuleAggregates?(projectId: string): Promise<Array<{
+      moduleKey: string
+      coverageSum: number
+      weightSum: number
+      total: number
+      covered: number
+      confidenceSum: number
+    }> | undefined>
+    getGaps?(projectId: string): Promise<Array<{
+      unitId: string
+      displayName: string
+      moduleKey: string
+      effectiveCoverage: number
+      riskWeight: number
+      priority: "critical" | "high" | "medium" | "low"
+      reason: string
+    }> | undefined>
+  }
   /** Project identity resolution; Core keeps project authorization/identity ownership. */
   projects: {
     resolveProjectId(projectId?: string): Promise<string>
@@ -231,4 +373,12 @@ export const getFrontendExtensionHost = (): FrontendExtensionHost => {
   const host = globalThis.__VERIQORN_FRONTEND_EXTENSION_HOST__
   if (!host) throw new Error('Veriqorn frontend extension host is unavailable')
   return host
+}
+export type IndexJobTerminalRequest = {
+  projectId: string; jobId: string; workerId: string; claimId: string; fence: string;
+  status: 'completed' | 'failed'; state: unknown; catalog?: { summary: string; full: string }
+}
+export type IndexJobTerminalReceipt = {
+  projectId: string; jobId: string; fence: string; status: 'completed' | 'failed';
+  createdOrder: string; published: boolean; state: unknown; requestDigest: string
 }

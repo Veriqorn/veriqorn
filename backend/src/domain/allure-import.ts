@@ -10,6 +10,34 @@ import { isNumericTestCaseId, type TestCaseIdRegistryService } from "./test-case
 import { resolveAllureId } from "./test-results-helpers";
 import type { MinioStorageService } from "../services";
 
+export type AllureIdentityContext = { labels: Array<{ name: string; value: string }>; historyId: unknown; fullName: unknown };
+export type AllureLabelCandidate = { name: unknown; value: string | null; isString: boolean } | null;
+export const prepareAllureLabels = (labels: unknown): AllureLabelCandidate[] => Array.isArray(labels) ? labels.map((entry) => {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  const value = entry.value;
+  return { name: entry.name ?? null, value: value == null ? null : typeof value === "string" ? value : JSON.stringify(value), isString: typeof value === "string" };
+}) : [];
+export const normalizePreparedAllureLabels = (labels: AllureLabelCandidate[]): Array<{ name: string; value: string }> => labels.flatMap((entry) => {
+  if (!entry || typeof entry.name !== "string" || !entry.name.trim() || entry.value == null || (entry.isString && !entry.value.trim())) return [];
+  return [{ name: entry.name.trim(), value: entry.value }];
+});
+export const composeAllureLabels = (labels: Array<{ name: string; value: string }>, originalUuid: string | undefined, testCaseId: string | null) => {
+  const result = labels.map((label) => ({ ...label }));
+  if (originalUuid && !result.some((label) => label.name.toLowerCase() === "allureuuid")) result.push({ name: "allureUuid", value: originalUuid });
+  if (testCaseId !== null && !result.some((label) => label.name.toLowerCase() === "testcaseid")) result.push({ name: "testCaseId", value: testCaseId });
+  return result;
+};
+export type AllureScalarInput = { filename: string; uuid: unknown; name: unknown; status: unknown; fallbackUuid: string; identityContext?: AllureIdentityContext; labelCandidates?: AllureLabelCandidate[]; syntheticLabels?: { sourceUuid: unknown; testCaseId: string | null } };
+export type AllureScalarOutput = { filename: string; uuid: string; originalUuid?: string; name: unknown; status: unknown; testIdentity?: string; labels?: Array<{ name: string; value: string }> };
+export const resolveAllureIdentity = (context: AllureIdentityContext, name: unknown): string => {
+  const explicit = context.labels.find((label) => label.name.trim().toLowerCase() === "veriqorn.test.identity")?.value.trim();
+  if (explicit) return explicit;
+  for (const candidate of [context.historyId, context.fullName, name]) {
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+  }
+  return "unnamed-test";
+};
+
 type IngestionDiagnostics = {
   correlationId?: string;
   source?: string;
@@ -22,7 +50,61 @@ type NormalizedDiagnostics = {
 
 type AttachmentStorageMode = "test_attachment" | "test_step_attachment";
 
+export type AllureAttachmentReference = {
+  projectId: string;
+  runId: number;
+  resultId: string;
+  stepId: string;
+  storageMode: AttachmentStorageMode;
+  name: string;
+  type: string;
+  source: string;
+};
+
+export type AllureObjectMetadata = {
+  projectId: string;
+  runId: number;
+  attachmentId: string;
+  contentType: string;
+  storageType: "minio" | "s3";
+  storageConnectionId: string | null;
+  storageBucket: string | null;
+  objectKey: string | null;
+  size: number;
+  checksum: string;
+};
+
+export const RUST_INLINE_ATTACHMENT_MAX_BYTES = 2 * 1024 * 1024;
+export type AllureInlineContent = {
+  projectId: string;
+  runId: number;
+  attachmentId: string;
+  storageMode: AttachmentStorageMode;
+  contentType: string;
+  checksum?: string;
+};
+
 type AttachmentStorageType = "database" | "minio" | "s3";
+
+type PersistedAttachmentContent = {
+  content: Buffer | null;
+  storageType: AttachmentStorageType;
+  storageConnectionId: string | null;
+  storageBucket: string | null;
+  objectKey: string | null;
+  size: number;
+  checksum: string;
+};
+
+export type AllureResultAttachment = {
+  projectId: string;
+  runId: number;
+  resultId: string;
+  attachmentId: string;
+  name: string;
+  type: string;
+  source: string;
+} & PersistedAttachmentContent;
 
 type StoredAttachmentRef = {
   id: string;
@@ -38,6 +120,7 @@ type StoredAttachmentRef = {
 };
 
 export class AllureImportService {
+  private readonly debugImport = process.env.VERIQORN_IMPORT_DEBUG === "true";
   private attachmentStorageMode: AttachmentStorageMode | null = null;
   private readonly inlineAttachmentMaxBytes = Number(
     process.env.ALLURE_ATTACHMENT_INLINE_MAX_BYTES || 256 * 1024,
@@ -59,16 +142,22 @@ export class AllureImportService {
     private dataSource: DataSource,
     private readonly minioService?: MinioStorageService,
     private readonly testCaseIds?: TestCaseIdRegistryService,
+    private readonly scalarNormalizer?: (projectId: string, inputs: AllureScalarInput[]) => Promise<AllureScalarOutput[] | undefined>,
+    private readonly resultWriter?: (projectId: string, result: TestResult) => Promise<void>,
+    private readonly stepWriter?: (scope: { projectId: string; runId: number }, step: TestStep) => Promise<string>,
+    private readonly attachmentReferenceWriter?: (reference: AllureAttachmentReference) => Promise<string>,
+    private readonly objectMetadataWriter?: (metadata: AllureObjectMetadata) => Promise<void>,
+    private readonly inlineContentWriter?: (metadata: AllureInlineContent, content: Buffer) => Promise<void>,
+    private readonly resultAttachmentWriter?: (attachment: AllureResultAttachment) => Promise<boolean>,
+    private readonly mergeResultDeleter?: (projectId: string, runId: number, names: string[]) => Promise<number | undefined>,
   ) {}
 
+  private logDebug(message: string): void {
+    if (this.debugImport) console.debug(message);
+  }
+
   private resolveTestIdentity(resultData: Record<string, unknown>): string {
-    const labels = this.normalizeResultLabels(resultData.labels);
-    const explicit = labels.find((label) => label.name.trim().toLowerCase() === "veriqorn.test.identity")?.value.trim();
-    if (explicit) return explicit;
-    for (const candidate of [resultData.historyId, resultData.fullName, resultData.name]) {
-      if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
-    }
-    return "unnamed-test";
+    return resolveAllureIdentity({ labels: this.normalizeResultLabels(resultData.labels), historyId: resultData.historyId, fullName: resultData.fullName }, resultData.name);
   }
 
   private normalizeDiagnostics(
@@ -301,15 +390,7 @@ export class AllureImportService {
     type: string;
     content: Buffer;
     existing?: StoredAttachmentRef;
-  }): Promise<{
-    content: Buffer | null;
-    storageType: AttachmentStorageType;
-    storageConnectionId: string | null;
-    storageBucket: string | null;
-    objectKey: string | null;
-    size: number;
-    checksum: string;
-  }> {
+  }): Promise<PersistedAttachmentContent> {
     const checksum = createHash("sha256").update(params.content).digest("hex");
     const size = params.content.length;
     const normalizedType = params.type.toLowerCase();
@@ -428,7 +509,7 @@ export class AllureImportService {
     attachment: StoredAttachmentRef,
     content: Buffer,
     sourceId: string,
-    testRunId: number,
+    scope: { projectId: string; runId: number },
   ): Promise<void> {
     const storageMode = await this.resolveAttachmentStorageMode();
     const normalizedType = this.normalizeAttachmentType(
@@ -446,7 +527,7 @@ export class AllureImportService {
       };
       const persisted = await this.persistAttachmentContent({
         attachmentId: attachment.id,
-        testRunId,
+        testRunId: scope.runId,
         sourceId,
         name: attachment.name,
         type: normalizedType,
@@ -454,32 +535,46 @@ export class AllureImportService {
         existing: attachment,
       });
 
-      await this.dataSource.query(
-        `
-        UPDATE public.test_attachment
-        SET
-          content = $1,
-          type = $2,
-          "storageType" = $3,
-          "storageBucket" = $4,
-          "objectKey" = $5,
-          "size" = $6,
-          checksum = $7,
-          "storageConnectionId" = $8
-        WHERE id::text = $9
-        `,
-        [
-          persisted.content,
-          normalizedType,
-          persisted.storageType,
-          persisted.storageBucket,
-          persisted.objectKey,
-          persisted.size,
-          persisted.checksum,
-          persisted.storageConnectionId,
-          attachment.id,
-        ],
-      );
+      if (this.objectMetadataWriter && persisted.content === null
+        && (persisted.storageType === "minio" || persisted.storageType === "s3")) {
+        await this.objectMetadataWriter({
+          ...scope, attachmentId: attachment.id, contentType: normalizedType, storageType: persisted.storageType,
+          storageConnectionId: persisted.storageConnectionId, storageBucket: persisted.storageBucket,
+          objectKey: persisted.objectKey, size: persisted.size, checksum: persisted.checksum,
+        });
+      } else if (this.inlineContentWriter && persisted.content && persisted.content.length <= RUST_INLINE_ATTACHMENT_MAX_BYTES) {
+        await this.inlineContentWriter({
+          ...scope, attachmentId: attachment.id, storageMode, contentType: normalizedType,
+          checksum: persisted.checksum,
+        }, persisted.content);
+      } else {
+        await this.dataSource.query(
+          `
+          UPDATE public.test_attachment
+          SET
+            content = $1,
+            type = $2,
+            "storageType" = $3,
+            "storageBucket" = $4,
+            "objectKey" = $5,
+            "size" = $6,
+            checksum = $7,
+            "storageConnectionId" = $8
+          WHERE id::text = $9
+          `,
+          [
+            persisted.content,
+            normalizedType,
+            persisted.storageType,
+            persisted.storageBucket,
+            persisted.objectKey,
+            persisted.size,
+            persisted.checksum,
+            persisted.storageConnectionId,
+            attachment.id,
+          ],
+        );
+      }
 
       if (
         ["minio", "s3"].includes(previousLocation.storageType ?? "") &&
@@ -491,6 +586,13 @@ export class AllureImportService {
         await this.deleteStoredObject(attachment);
       }
 
+      return;
+    }
+
+    if (this.inlineContentWriter && content.length <= RUST_INLINE_ATTACHMENT_MAX_BYTES) {
+      await this.inlineContentWriter({
+        ...scope, attachmentId: attachment.id, storageMode, contentType: normalizedType,
+      }, content);
       return;
     }
 
@@ -516,8 +618,17 @@ export class AllureImportService {
     testResultId?: string;
     testRunId?: number;
     content?: Buffer;
+    scope?: { projectId: string; runId: number };
   }): Promise<{ id: string }> {
     const storageMode = await this.resolveAttachmentStorageMode();
+    if (this.attachmentReferenceWriter && params.scope && params.content === undefined
+      && params.testResultId && params.stepId && typeof params.name === "string" && typeof params.source === "string") {
+      const id = await this.attachmentReferenceWriter({
+        ...params.scope, resultId: params.testResultId, stepId: params.stepId, storageMode,
+        name: params.name, type: params.type, source: params.source,
+      });
+      return { id };
+    }
 
     if (storageMode === "test_attachment") {
       const id = randomUUID();
@@ -545,6 +656,17 @@ export class AllureImportService {
             size: null,
             checksum: null,
           };
+      if (this.resultAttachmentWriter && params.scope && params.testResultId && params.stepId === undefined
+        && params.scope.runId === testRunId && typeof params.name === "string" && typeof params.source === "string"
+        && (persisted.content === null || persisted.content.length <= RUST_INLINE_ATTACHMENT_MAX_BYTES)
+        && persisted.size !== null && persisted.checksum !== null) {
+        const written = await this.resultAttachmentWriter({
+          ...params.scope, attachmentId: id, resultId: params.testResultId,
+          name: params.name, type: params.type, source: params.source,
+          ...persisted, size: persisted.size, checksum: persisted.checksum,
+        });
+        if (written) return { id };
+      }
       const rows = await this.dataSource.query(
         `
         INSERT INTO public.test_attachment (
@@ -618,9 +740,14 @@ export class AllureImportService {
   async deleteResultsByName(
     testRunId: number,
     testNames: string[],
+    projectId?: string,
   ): Promise<number> {
     if (testNames.length === 0) {
       return 0;
+    }
+    if (this.mergeResultDeleter && projectId) {
+      const deleted = await this.mergeResultDeleter(projectId, testRunId, testNames);
+      if (deleted !== undefined) return deleted;
     }
 
     const results = await this.testResultRepository.find({
@@ -641,29 +768,30 @@ export class AllureImportService {
     await queryRunner.startTransaction();
 
     try {
-      await queryRunner.query(
-        `DELETE FROM test_attachment WHERE "testResultId" = ANY($1) OR "stepId" IN (SELECT id FROM test_step WHERE "testResultId" = ANY($1))`,
-        [matchingIds],
-      );
-      await queryRunner
-        .query(
+      const [tables] = await queryRunner.query(`
+        SELECT to_regclass('public.test_attachment') IS NOT NULL AS attachments,
+               to_regclass('public.test_step_attachment') IS NOT NULL AS legacy,
+               to_regclass('public.test_artifact') IS NOT NULL AS artifacts
+      `);
+      if (tables.attachments) {
+        await queryRunner.query(
+          `DELETE FROM test_attachment WHERE "testResultId" = ANY($1) OR "stepId" IN (SELECT id FROM test_step WHERE "testResultId" = ANY($1))`,
+          [matchingIds],
+        );
+      }
+      if (tables.legacy) {
+        await queryRunner.query(
           `DELETE FROM test_step_attachment WHERE "stepId" IN (SELECT id FROM test_step WHERE "testResultId" = ANY($1))`,
           [matchingIds],
-        )
-        .catch(() => {
-          /* legacy table may not exist */
-        });
+        );
+      }
       await queryRunner.query(
         `DELETE FROM test_step WHERE "testResultId" = ANY($1)`,
         [matchingIds],
       );
-      await queryRunner
-        .query(`DELETE FROM test_artifact WHERE "testResultId" = ANY($1)`, [
-          matchingIds,
-        ])
-        .catch(() => {
-          /* table may not exist */
-        });
+      if (tables.artifacts) {
+        await queryRunner.query(`DELETE FROM test_artifact WHERE "testResultId" = ANY($1)`, [matchingIds]);
+      }
       await queryRunner.query(`DELETE FROM test_result WHERE id = ANY($1)`, [
         matchingIds,
       ]);
@@ -688,6 +816,8 @@ export class AllureImportService {
     const diagnosticContext = this.normalizeDiagnostics(diagnostics);
     const numericTestRunId =
       typeof testRunId === "string" ? parseInt(testRunId, 10) : testRunId;
+    const importScope = { runId: numericTestRunId, projectId: "default" };
+    const resultIdsByFile = new Map<string, string>();
     this.logDiagnostics("log", diagnosticContext, "Import started", {
       directoryPath,
       testRunId,
@@ -701,7 +831,7 @@ export class AllureImportService {
       directoryPath = path.resolve(process.cwd(), directoryPath);
     }
 
-    console.debug(`Resolved import path: ${directoryPath}`);
+    this.logDebug(`Resolved import path: ${directoryPath}`);
 
     try {
       const testRun = await this.testRunRepository.findOne({
@@ -710,7 +840,8 @@ export class AllureImportService {
       if (!testRun) {
         throw new Error(`Test run with id ${testRunId} not found`);
       }
-      console.debug(`Found test run: ${testRun.id}`);
+      importScope.projectId = testRun.projectId || "default";
+      this.logDebug(`Found test run: ${testRun.id}`);
 
       // Check if directory exists
       if (!fs.existsSync(directoryPath)) {
@@ -719,13 +850,13 @@ export class AllureImportService {
 
       // List all files in the directory
       const files = fs.readdirSync(directoryPath);
-      console.debug(
+      this.logDebug(
         `Found ${files.length} files in directory: ${files.join(", ")}`,
       );
 
       // Filter for result files
       const resultFiles = files.filter((f) => f.endsWith("-result.json"));
-      console.debug(
+      this.logDebug(
         `Found ${resultFiles.length} result files: ${resultFiles.join(", ")}`,
       );
 
@@ -737,19 +868,33 @@ export class AllureImportService {
       let successfulImports = 0;
       let lastError: unknown = null;
 
+      // Read bounded batches for the optional scalar transform. The original import still owns parsing and persistence.
+      let scalarBatch = new Map<string, { input: AllureScalarInput; output: AllureScalarOutput }>();
       // First pass: Import test results
-      for (const file of resultFiles) {
+      for (const [fileIndex, file] of resultFiles.entries()) {
+        if (this.scalarNormalizer && fileIndex % 64 === 0) {
+          scalarBatch = new Map();
+          try {
+            const batch = resultFiles.slice(fileIndex, fileIndex + 64).map((filename) => {
+              const raw = JSON.parse(this.stripUtf8Bom(fs.readFileSync(path.join(directoryPath, filename), "utf8")));
+              if (!raw || typeof raw !== "object" || [raw.uuid, raw.name, raw.status].some((v) => v !== null && v !== undefined && !["string", "number", "boolean"].includes(typeof v))) throw new Error("non-scalar result");
+              return { filename, uuid: typeof raw.uuid === "string" ? raw.uuid.trim() : raw.uuid ?? null, name: raw.name ?? null, status: raw.status ?? null, fallbackUuid: randomUUID(), identityContext: { labels: this.normalizeResultLabels(raw.labels), historyId: raw.historyId ?? null, fullName: raw.fullName ?? null }, labelCandidates: prepareAllureLabels(raw.labels), syntheticLabels: { sourceUuid: raw.uuid ?? null, testCaseId: raw.testCaseId ? String(raw.testCaseId) : null } };
+            });
+            const normalized = await this.scalarNormalizer(testRun.projectId || "default", batch);
+            if (normalized?.length === batch.length && normalized.every((row, i) => row.filename === batch[i]?.filename)) scalarBatch = new Map(normalized.map((row, i) => [row.filename, { input: batch[i]!, output: row }]));
+          } catch { /* Preserve the Bun parser and error handling for this batch. */ }
+        }
         const filePath = path.join(directoryPath, file);
-        console.debug(`Processing file: ${filePath}`);
+        this.logDebug(`Processing file: ${filePath}`);
 
         try {
           const content = this.stripUtf8Bom(fs.readFileSync(filePath, "utf8"));
-          console.debug(`File content length: ${content.length} bytes`);
+          this.logDebug(`File content length: ${content.length} bytes`);
 
           let resultData;
           try {
             resultData = JSON.parse(content);
-            console.debug(`Successfully parsed JSON from ${file}`);
+            this.logDebug(`Successfully parsed JSON from ${file}`);
           } catch (error) {
             console.error(
               `Error parsing JSON from file ${filePath}:`,
@@ -765,7 +910,10 @@ export class AllureImportService {
             );
           }
 
-          const normalizedUuid = this.normalizeResultUuid(resultData.uuid);
+          const cached = scalarBatch.get(file);
+          const unchanged = cached && cached.input.uuid === (typeof resultData.uuid === "string" ? resultData.uuid.trim() : resultData.uuid ?? null) && cached.input.name === (resultData.name ?? null) && cached.input.status === (resultData.status ?? null);
+          const scalar = unchanged ? cached.output : undefined;
+          const normalizedUuid = scalar ? { uuid: scalar.uuid, ...(scalar.originalUuid ? { originalUuid: scalar.originalUuid } : {}) } : this.normalizeResultUuid(resultData.uuid);
           if (normalizedUuid.originalUuid) {
             console.warn(
               `File ${file} has non-UUID allure uuid '${normalizedUuid.originalUuid}', storing generated database uuid`,
@@ -776,7 +924,7 @@ export class AllureImportService {
             console.warn(
               `File ${file} is missing name field, using filename`,
             );
-            resultData.name = file
+            resultData.name = scalar ? scalar.name : file
               .replace("-result.json", "")
               .replace(".json", "");
           }
@@ -785,7 +933,7 @@ export class AllureImportService {
             console.warn(
               `File ${file} is missing status field, defaulting to 'unknown'`,
             );
-            resultData.status = "unknown";
+            resultData.status = scalar ? scalar.status : "unknown";
           }
 
           // Handle missing start/stop times
@@ -803,12 +951,15 @@ export class AllureImportService {
             resultData.stop = Date.now();
           }
 
-          console.debug(
+          this.logDebug(
             `Creating test result for ${file} with name: ${resultData.name}, status: ${resultData.status}`,
           );
           // Create a test result object with only the fields that exist in the database
           // This avoids database schema mismatch errors
-          const testResultData: any = {
+          const useRustLabels = scalar?.labels !== undefined && cached?.input.syntheticLabels !== undefined &&
+            JSON.stringify(cached.input.syntheticLabels) === JSON.stringify({ sourceUuid: resultData.uuid ?? null, testCaseId: resultData.testCaseId ? String(resultData.testCaseId) : null }) &&
+            JSON.stringify(cached.input.labelCandidates) === JSON.stringify(prepareAllureLabels(resultData.labels));
+          const testResultData = {
             id: randomUUID(),
             uuid: normalizedUuid.uuid,
             name: resultData.name,
@@ -816,17 +967,12 @@ export class AllureImportService {
             startTime: new Date(resultData.start),
             endTime: new Date(resultData.stop),
             testRun,
+            labels: useRustLabels ? scalar!.labels!.map((label) => ({ ...label })) : this.normalizeResultLabels(resultData.labels),
+            ...(resultData.parameters ? { parameters: resultData.parameters } : {}),
           };
 
-          // Add optional fields if they exist in the result data and in the database schema
-          // Note: historyId, fullName, statusDetails, and stage fields have been removed from the entity
-          if (resultData.parameters)
-            testResultData.parameters = resultData.parameters;
-          testResultData.labels = resultData.labels
-            ? this.normalizeResultLabels(resultData.labels)
-            : [];
           if (
-            normalizedUuid.originalUuid &&
+            !useRustLabels && normalizedUuid.originalUuid &&
             !testResultData.labels.some(
               (l: { name: string }) => l.name.toLowerCase() === "allureuuid",
             )
@@ -838,7 +984,7 @@ export class AllureImportService {
           }
           // Persist testCaseId from Allure JSON as a synthetic label so resolveAllureId can find it
           if (
-            resultData.testCaseId &&
+            !useRustLabels && resultData.testCaseId &&
             !testResultData.labels.some(
               (l: { name: string }) => l.name.toLowerCase() === "testcaseid",
             )
@@ -854,7 +1000,8 @@ export class AllureImportService {
             const observation = await this.testCaseIds.observe(
               projectId,
               testCaseId,
-              this.resolveTestIdentity(resultData),
+              scalar?.testIdentity !== undefined && JSON.stringify(cached?.input.identityContext) === JSON.stringify({ labels: this.normalizeResultLabels(resultData.labels), historyId: resultData.historyId ?? null, fullName: resultData.fullName ?? null })
+                ? scalar.testIdentity : this.resolveTestIdentity(resultData),
               typeof resultData.name === "string" ? resultData.name : undefined,
             );
             testResultData.labels.push({ name: "veriqorn.testCaseId.status", value: observation.status });
@@ -869,22 +1016,28 @@ export class AllureImportService {
 
           try {
             // Save the test result
-            const savedResult =
-              await this.testResultRepository.save(testResult);
+            let savedResult = testResult;
+            // Older imports can rely on the Bun PostgreSQL driver's coercion.
+            if (this.resultWriter && typeof testResult.name === "string" && typeof testResult.status === "string") {
+              await this.resultWriter(projectId, testResult);
+            } else {
+              savedResult = await this.testResultRepository.save(testResult);
+            }
             // TypeORM can return an array or a single entity, handle both cases
             const resultEntity = Array.isArray(savedResult)
               ? savedResult[0]
               : savedResult;
 
-            console.debug(`Saved test result with ID: ${resultEntity.id}`);
+            this.logDebug(`Saved test result with ID: ${resultEntity.id}`);
+            resultIdsByFile.set(file, resultEntity.id);
             successfulImports++;
 
             // Import steps recursively
             if (resultData.steps && Array.isArray(resultData.steps)) {
-              console.debug(
+              this.logDebug(
                 `Importing ${resultData.steps.length} steps for test result ${resultEntity.id}`,
               );
-              await this.importSteps(resultData.steps, resultEntity);
+              await this.importSteps(resultData.steps, resultEntity, { projectId, runId: numericTestRunId });
             }
           } catch (saveError) {
             console.error(`Error saving test result: ${saveError.message}`);
@@ -901,7 +1054,7 @@ export class AllureImportService {
         }
       }
 
-      console.debug(
+      this.logDebug(
         `Import completed. Successfully imported ${successfulImports} out of ${totalFiles} result files.`,
       );
 
@@ -933,7 +1086,7 @@ export class AllureImportService {
         }
         return file.includes("-attachment.");
       });
-      console.debug(
+      this.logDebug(
         `Found ${attachmentFiles.length} potential attachment files`,
       );
 
@@ -942,7 +1095,7 @@ export class AllureImportService {
           const filePath = path.join(directoryPath, file);
           const sourceId = path.basename(file);
           const traceArtifactDetected = this.isPlaywrightTraceAttachment(file);
-          console.debug(
+          this.logDebug(
             `Processing attachment file: ${filePath} with sourceId: ${sourceId}`,
           );
 
@@ -968,7 +1121,7 @@ export class AllureImportService {
             );
 
           if (existingAttachments.length > 0) {
-            console.debug(
+            this.logDebug(
               `Updating content for ${existingAttachments.length} existing attachments with source ${sourceId}`,
             );
             await Promise.all(
@@ -977,7 +1130,7 @@ export class AllureImportService {
                   attachment,
                   content,
                   sourceId,
-                  numericTestRunId,
+                  importScope,
                 ),
               ),
             );
@@ -998,11 +1151,12 @@ export class AllureImportService {
           }
 
           // If none exist, fall back to scanning result files to create missing attachments
-          const attachmentRefs = await this.findAttachmentReferences(
+          const attachmentRefs = this.findAttachmentReferences(
             directoryPath,
             sourceId,
+            resultIdsByFile,
           );
-          console.debug(
+          this.logDebug(
             `Found ${attachmentRefs.length} references to attachment ${sourceId}`,
           );
 
@@ -1014,8 +1168,8 @@ export class AllureImportService {
           }
 
           for (const ref of attachmentRefs) {
-            console.debug(
-              `Creating attachment: ${ref.name} (${ref.type}) for test result: ${ref.testResult?.id || "none"}, step: ${ref.step?.id || "none"}`,
+            this.logDebug(
+              `Creating attachment: ${ref.name} (${ref.type}) for test result: ${ref.testResultId || "none"}`,
             );
 
             const attachment = await this.createAttachmentRecord({
@@ -1024,8 +1178,8 @@ export class AllureImportService {
               source: sourceId,
               content,
               testRunId: numericTestRunId,
-              testResultId: ref.testResult?.id,
-              stepId: ref.step?.id,
+              testResultId: ref.testResultId,
+              scope: importScope,
             });
 
             if (traceArtifactDetected) {
@@ -1058,7 +1212,7 @@ export class AllureImportService {
       );
     }
 
-    console.debug(`Import completed for test run ${testRunId}`);
+    this.logDebug(`Import completed for test run ${testRunId}`);
     this.logDiagnostics("log", diagnosticContext, "Import completed", {
       testRunId,
       directoryPath,
@@ -1128,6 +1282,7 @@ export class AllureImportService {
   private async importSteps(
     steps: any[],
     parent: TestResult | TestStep,
+    scope: { projectId: string; runId: number },
     depth = 0,
   ): Promise<void> {
     if (depth > 50) throw new Error("Allure step nesting exceeds the supported depth");
@@ -1135,7 +1290,7 @@ export class AllureImportService {
       return;
     }
 
-    console.debug(
+    this.logDebug(
       `Importing ${steps.length} steps for ${parent instanceof TestResult ? "test result " + parent.id : "parent step " + parent.id}`,
     );
 
@@ -1155,8 +1310,14 @@ export class AllureImportService {
         });
 
         // Save the step
-        const savedStep = await this.testStepRepository.save(step);
-        console.debug(
+        let savedStep = step;
+        if (this.stepWriter && step.testResult?.id
+          && typeof step.name === "string" && typeof step.status === "string" && typeof step.stage === "string") {
+          step.id = await this.stepWriter(scope, step);
+        } else {
+          savedStep = await this.testStepRepository.save(step);
+        }
+        this.logDebug(
           `Saved step with ID: ${savedStep.id}, name: ${savedStep.name}`,
         );
 
@@ -1166,7 +1327,7 @@ export class AllureImportService {
           Array.isArray(stepData.steps) &&
           stepData.steps.length > 0
         ) {
-          await this.importSteps(stepData.steps, savedStep, depth + 1);
+          await this.importSteps(stepData.steps, savedStep, scope, depth + 1);
         }
 
         // Process attachments if they exist
@@ -1183,6 +1344,7 @@ export class AllureImportService {
                 source: attachmentData.source || "",
                 stepId: savedStep.id,
                 testResultId: savedStep.testResult?.id,
+                scope,
               });
 
               if (
@@ -1217,22 +1379,15 @@ export class AllureImportService {
     }
   }
 
-  private async findAttachmentReferences(
+  private findAttachmentReferences(
     directoryPath: string,
     sourceId: string,
-  ): Promise<
-    Array<{
-      name: string;
-      type: string;
-      testResult?: TestResult;
-      step?: TestStep;
-    }>
-  > {
+    resultIdsByFile: ReadonlyMap<string, string>,
+  ): Array<{ name: string; type: string; testResultId?: string }> {
     const refs: Array<{
       name: string;
       type: string;
-      testResult?: TestResult;
-      step?: TestStep;
+      testResultId?: string;
     }> = [];
 
     const files = fs.readdirSync(directoryPath);
@@ -1243,19 +1398,15 @@ export class AllureImportService {
       const filePath = path.join(directoryPath, file);
       const data = this.parseJsonFile(filePath);
 
-      const testResult = data.uuid
-        ? await this.testResultRepository.findOne({
-            where: { uuid: data.uuid },
-          })
-        : null;
+      // The source UUID is supplied by Allure. Link to the result saved for this file.
+      const testResultId = resultIdsByFile.get(file);
 
       const pushAttachmentRef = (attachment: any) => {
         if (attachment.source === sourceId) {
           refs.push({
             name: attachment.name,
             type: attachment.type,
-            testResult: testResult ?? undefined,
-            step: undefined,
+            testResultId,
           });
         }
       };

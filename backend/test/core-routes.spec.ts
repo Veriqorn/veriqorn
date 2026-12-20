@@ -3,6 +3,7 @@ import { fileURLToPath } from "url";
 import path from "path";
 
 import type { AppServices } from "../src/services";
+import { parseTraceToken } from "../src/services";
 import {
   createMockRun,
   createProjectScopedServices,
@@ -20,8 +21,51 @@ const authHeaders = (headers: Record<string, string> = {}) => ({
 const workspaceRoot = fileURLToPath(new URL("../../", import.meta.url));
 const allureFixtureDir = fileURLToPath(new URL("../../test-data/allure-fixtures/status-donut/", import.meta.url));
 const allureFixturePath = path.relative(workspaceRoot, allureFixtureDir).split(path.sep).join("/");
+type ResultAttachmentEnrichment = NonNullable<
+  Parameters<AppServices["testResultsQuery"]["getResultsForRunFromSnapshot"]>[2]
+>;
 
 describe("backend core route regressions", () => {
+  it("uses Bun with writes disabled and never retries in Bun after Rust dispatch fails", async () => {
+    let bunCalls = 0; let rustCalls = 0;
+    const services = createProjectScopedServices({
+      testCaseIds: { reserve: async () => { bunCalls++; return { testCaseId: "1" }; } } as unknown as AppServices["testCaseIds"],
+      rustRuns: { reserveTestCaseId: async () => { rustCalls++; throw new Error("ambiguous failure"); } } as unknown as AppServices["rustRuns"],
+    }, "project-a");
+    const makeRequest = () => new Request("http://localhost/api/v1/projects/project-a/test-case-ids/reservations", { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ testIdentity: "identity" }) });
+    const disabled = createTestApp({ services: { ...services, config: createTestConfig({ rustWritesEnabled: false }) } });
+    expect((await disabled.handle(makeRequest())).status).toBe(200);
+    const enabled = createTestApp({ services: { ...services, config: createTestConfig({ rustWritesEnabled: true }) } });
+    const malformed = await enabled.handle(new Request("http://localhost/api/v1/projects/project-a/test-case-ids/reservations", { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ testIdentity: "" }) }));
+    expect(malformed.status).toBe(400);
+    let requiredRoles: string[] | undefined;
+    const denied = createTestApp({ services: { ...services, config: createTestConfig({ rustWritesEnabled: true }), projectAccess: { hasProjectAccess: async (_userId: string, _projectId: string, roles: string[]) => { requiredRoles = roles; return false; } } as unknown as AppServices["projectAccess"] } });
+    expect((await denied.handle(makeRequest())).status).toBe(403);
+    expect(requiredRoles).toEqual(["owner", "maintainer"]);
+    expect(rustCalls).toBe(0);
+    expect((await enabled.handle(makeRequest())).status).toBe(500);
+    expect(bunCalls).toBe(1);
+    expect(rustCalls).toBe(1);
+  });
+  it("validates registry access and status before Rust and falls back to Bun", async () => {
+    let rustCalls = 0; let bunCalls = 0;
+    const services = createProjectScopedServices({
+      rustRuns: { getTestCaseIds: async () => { rustCalls++; return undefined; } } as unknown as AppServices["rustRuns"],
+      testCaseIds: { list: async () => { bunCalls++; return [{ id: "fallback" }]; } } as unknown as AppServices["testCaseIds"],
+    }, "project-a");
+    const app = createTestApp({ services });
+    const invalid = await app.handle(new Request("http://localhost/api/v1/projects/project-a/test-case-ids?status=bad", { headers: authHeaders() }));
+    expect(invalid.status).toBe(400);
+    expect(rustCalls).toBe(0);
+    const valid = await app.handle(new Request("http://localhost/api/v1/projects/project-a/test-case-ids?status=claimed", { headers: authHeaders() }));
+    expect(valid.status).toBe(200);
+    expect(rustCalls).toBe(1);
+    expect(bunCalls).toBe(1);
+    const denied = createTestApp({ services: { ...services, projectAccess: { hasProjectAccess: async () => false } as unknown as AppServices["projectAccess"] } });
+    const response = await denied.handle(new Request("http://localhost/api/v1/projects/project-a/test-case-ids", { headers: authHeaders() }));
+    expect(response.status).toBe(403);
+    expect(rustCalls).toBe(1);
+  });
   it("persists and retrieves generic settings through the normalized API", async () => {
     const values = new Map<string, string>();
     const app = createTestApp({
@@ -51,6 +95,74 @@ describe("backend core route regressions", () => {
       success: true,
       data: { key: "coverageEvidenceConfig", value: { includeIndexedTestSources: true } },
     });
+  });
+
+  it("keeps branding logo authorization in Bun and falls back when the Rust read is unavailable", async () => {
+    let bunCalls = 0;
+    let rustCalls = 0;
+    const settings = {
+      get: async (key: string) => {
+        expect(key).toBe("logo");
+        bunCalls++;
+        return "bun-logo";
+      },
+    } as unknown as AppServices["settings"];
+    const services = createProjectScopedServices({
+      settings,
+      rustRuns: {
+        getBrandingLogoSetting: async () => {
+          rustCalls++;
+          return "rust-logo";
+        },
+      } as unknown as AppServices["rustRuns"],
+    }, "project-a");
+    const enabled = createTestApp({
+      services: {
+        ...services,
+        config: createTestConfig({ rustSettingsBrandingLogoReadEnabled: true }),
+      },
+    });
+
+    const unauthorized = await enabled.handle(new Request("http://localhost/api/v1/settings/branding/logo"));
+    expect(unauthorized.status).toBe(401);
+    expect(rustCalls).toBe(0);
+    expect(bunCalls).toBe(0);
+
+    const rustResponse = await enabled.handle(
+      new Request("http://localhost/api/v1/settings/branding/logo", { headers: authHeaders() }),
+    );
+    expect(rustResponse.status).toBe(200);
+    expect(await rustResponse.json()).toMatchObject({ success: true, data: { value: "rust-logo" } });
+    expect(rustCalls).toBe(1);
+    expect(bunCalls).toBe(0);
+
+    const fallback = createTestApp({
+      services: {
+        ...services,
+        rustRuns: { getBrandingLogoSetting: async () => undefined } as unknown as AppServices["rustRuns"],
+        config: createTestConfig({ rustSettingsBrandingLogoReadEnabled: true }),
+      },
+    });
+    const fallbackResponse = await fallback.handle(
+      new Request("http://localhost/api/v1/settings/branding/logo", { headers: authHeaders() }),
+    );
+    expect(fallbackResponse.status).toBe(200);
+    expect(await fallbackResponse.json()).toMatchObject({ success: true, data: { value: "bun-logo" } });
+    expect(bunCalls).toBe(1);
+
+    const cleared = createTestApp({
+      services: {
+        ...services,
+        rustRuns: { getBrandingLogoSetting: async () => null } as unknown as AppServices["rustRuns"],
+        config: createTestConfig({ rustSettingsBrandingLogoReadEnabled: true }),
+      },
+    });
+    const clearedResponse = await cleared.handle(
+      new Request("http://localhost/api/v1/settings/branding/logo", { headers: authHeaders() }),
+    );
+    expect(clearedResponse.status).toBe(200);
+    expect(await clearedResponse.json()).toMatchObject({ success: true, data: { value: null } });
+    expect(bunCalls).toBe(1);
   });
 
   it("does not expose platform update status to non-admin users", async () => {
@@ -321,6 +433,202 @@ describe("backend core route regressions", () => {
         total: 1,
       },
     });
+  });
+
+  it("uses the optional Rust reader only after project access is resolved", async () => {
+    let rustArgs: [number | string, string] | undefined;
+    let bunCalled = false;
+    const app = createTestApp({
+      services: createProjectScopedServices({
+        rustRuns: {
+          getTestRun: async (id: number | string, projectId: string) => {
+            rustArgs = [id, projectId];
+            return createMockRun({ id: 101, projectId: "resolved-project" }) as never;
+          },
+        } as unknown as AppServices["rustRuns"],
+        runs: {
+          getTestRun: async () => {
+            bunCalled = true;
+            return createMockRun();
+          },
+        } as unknown as AppServices["runs"],
+      }, "resolved-project"),
+    });
+
+    const response = await app.handle(
+      new Request("http://localhost/api/v1/projects/default/runs/101", { headers: authHeaders() }),
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(rustArgs).toEqual(["101", "resolved-project"]);
+    expect(bunCalled).toBe(false);
+    expect(payload.data.id).toBe(101);
+  });
+
+  it("uses the Rust reader for filtered project run lists with the Bun fallback retained", async () => {
+    let captured: { projectId: string; search?: string; page?: number } | undefined;
+    let bunCalled = false;
+    const app = createTestApp({
+      services: createProjectScopedServices({
+        rustRuns: {
+          getTestRuns: async (projectId: string, options: { search?: string; page?: number }) => {
+            captured = { projectId, search: options.search, page: options.page };
+            return { items: [createMockRun({ projectId: "resolved-project" })] as never[], total: 1, page: 1, limit: 10 };
+          },
+        } as unknown as AppServices["rustRuns"],
+        runs: {
+          getTestRuns: async () => {
+            bunCalled = true;
+            return { items: [], total: 0, page: 1, limit: 10 };
+          },
+        } as unknown as AppServices["runs"],
+      }, "resolved-project"),
+    });
+
+    const response = await app.handle(
+      new Request("http://localhost/api/v1/projects/default/runs?page=1&search=smoke", { headers: authHeaders() }),
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(captured).toEqual({ projectId: "resolved-project", search: "smoke", page: 1 });
+    expect(bunCalled).toBe(false);
+    expect(payload.data.items).toHaveLength(1);
+  });
+
+  it("serves Rust result snapshots through the public route and falls back to Bun", async () => {
+    const snapshot = {
+      runId: 205,
+      projectId: "resolved-project",
+      results: [],
+      steps: [],
+      attachments: [],
+      history: [],
+    };
+    const rustBody = {
+      items: [{ id: "rust-result", labels: [{ name: "suite", value: "checkout" }] }],
+      total: 1,
+      meta: { runId: "205", generatedAt: "2026-12-17T00:00:00.000Z", totalResults: 1 },
+    };
+    const bunBody = {
+      items: [{ id: "rust-result", labels: [{ name: "suite", value: "checkout" }] }],
+      total: 1,
+      meta: { runId: "205", generatedAt: "2026-12-17T00:00:01.000Z", totalResults: 1 },
+    };
+    const calls: string[] = [];
+    let traceEnrichment: ReturnType<ResultAttachmentEnrichment> | undefined;
+    const makeApp = (rustSnapshot: typeof snapshot | undefined) => createTestApp({
+      config: { rustRunResultsEnabled: true },
+      services: createProjectScopedServices({
+        runs: {
+          getTestRun: async (runId: number | string, projectId?: string) => {
+            calls.push(`run:${String(runId)}:${projectId}`);
+            return createMockRun({ id: Number(runId), projectId });
+          },
+        } as unknown as AppServices["runs"],
+        rustRuns: {
+          getResultsSnapshot: async (projectId: string, runId: number | string) => {
+            calls.push(`rust:${String(runId)}:${projectId}`);
+            return rustSnapshot;
+          },
+        } as unknown as AppServices["rustRuns"],
+        testResultsQuery: {
+          getResultsForRunFromSnapshot: async (
+            runId: number,
+            received: typeof snapshot,
+            enrichAttachment: ResultAttachmentEnrichment,
+          ) => {
+            expect(received).toBe(snapshot);
+            calls.push(`assemble-rust:${runId}`);
+            traceEnrichment = enrichAttachment({
+              id: "trace-attachment",
+              name: "trace",
+              type: "application/zip",
+              source: "trace.zip",
+              stepId: "step-1",
+            }, runId);
+            return rustBody;
+          },
+          getResultsForRun: async (runId: number, projectId: string) => {
+            calls.push(`bun:${runId}:${projectId}`);
+            return bunBody;
+          },
+        } as unknown as AppServices["testResultsQuery"],
+      }, "resolved-project"),
+    });
+
+    const rustResponse = await makeApp(snapshot).handle(
+      new Request("http://localhost/api/v1/projects/default/runs/205/results", { headers: authHeaders() }),
+    );
+    const rustPayload = await rustResponse.json();
+    const fallbackResponse = await makeApp(undefined).handle(
+      new Request("http://localhost/api/v1/projects/default/runs/205/results", { headers: authHeaders() }),
+    );
+    const fallbackPayload = await fallbackResponse.json();
+
+    expect(rustResponse.status).toBe(200);
+    expect(rustPayload).toMatchObject({ success: true, data: rustBody });
+    expect(traceEnrichment?.isTrace).toBe(true);
+    const traceToken = decodeURIComponent(
+      new URL(traceEnrichment?.traceAssetUrl ?? "http://localhost/").pathname.split("/").pop() ?? "",
+    );
+    expect(parseTraceToken(createTestConfig(), traceToken)).toMatchObject({
+      runId: 205,
+      attachmentId: "trace-attachment",
+      projectId: "resolved-project",
+      userId: defaultAuthUser.sub,
+    });
+    expect(fallbackResponse.status).toBe(200);
+    expect(fallbackPayload).toMatchObject({ success: true, data: bunBody });
+    const normalizeGeneratedAt = (payload: { data: { meta: Record<string, unknown> } }) => ({
+      ...payload,
+      timestamp: "<response-timestamp>",
+      data: {
+        ...payload.data,
+        meta: { ...payload.data.meta, generatedAt: "<generated-at>" },
+      },
+    });
+    expect(normalizeGeneratedAt(rustPayload)).toEqual(normalizeGeneratedAt(fallbackPayload));
+    expect(calls).toEqual([
+      "run:205:resolved-project",
+      "rust:205:resolved-project",
+      "assemble-rust:205",
+      "run:205:resolved-project",
+      "rust:205:resolved-project",
+      "bun:205:resolved-project",
+    ]);
+  });
+
+  it("does not call the Rust reader when project access is denied", async () => {
+    let rustCalled = false;
+    const app = createTestApp({
+      services: createProjectScopedServices({
+        projectAccess: { hasProjectAccess: async () => false } as unknown as AppServices["projectAccess"],
+        rustRuns: {
+          getTestRun: async () => {
+            rustCalled = true;
+            return createMockRun() as never;
+          },
+          getResultsSnapshot: async () => {
+            rustCalled = true;
+            return undefined;
+          },
+        } as unknown as AppServices["rustRuns"],
+      }, "resolved-project"),
+    });
+
+    const response = await app.handle(
+      new Request("http://localhost/api/v1/projects/default/runs/101", { headers: authHeaders() }),
+    );
+
+    expect(response.status).toBe(403);
+    const resultsResponse = await app.handle(
+      new Request("http://localhost/api/v1/projects/default/runs/101/results", { headers: authHeaders() }),
+    );
+
+    expect(resultsResponse.status).toBe(403);
+    expect(rustCalled).toBe(false);
   });
 
   it("keeps the root legacy test-results run route as a project-scoped adapter", async () => {

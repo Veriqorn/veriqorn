@@ -365,7 +365,7 @@ function SettingsPage() {
   const hasStoredProConfig = aiLicenseConfigQuery.data?.mode === 'pro_self_hosted' && aiLicenseConfigQuery.data?.hasStoredLicense === true
   const isProLicensed = Boolean(aiCapabilitiesQuery.data?.licensed) || hasStoredProConfig
   const extensionSettings = settingsContributions(frontendExtensions)
-    .filter((contribution) => isFrontendContributionEntitled(contribution.requiredEntitlement, isProLicensed))
+    .filter((contribution) => isFrontendContributionEntitled(contribution.requiredEntitlement, isProLicensed, aiCapabilitiesQuery.data?.bundledEntitlements))
   const selectedExtensionSettings = extensionSettings.filter((contribution) => contribution.section === search.section)
 
   return (
@@ -814,6 +814,17 @@ function PlanCard({
     } finally {
       setSubmitting(false)
     }
+  }
+
+  if (caps.mode === 'open_self_hosted') {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Self-hosted edition</CardTitle>
+          <CardDescription>AI features are included in this build. Configure a model to start using them.</CardDescription>
+        </CardHeader>
+      </Card>
+    )
   }
 
   return (

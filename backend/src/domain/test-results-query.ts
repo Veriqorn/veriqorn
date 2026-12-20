@@ -43,6 +43,46 @@ export interface TestResultsForRunResponse {
   };
 }
 
+export type RunAttachment = {
+  id: string;
+  name: string;
+  type: string;
+  source: string | null;
+  content: Buffer | string | null;
+  storageType?: string | null;
+  storageBucket?: string | null;
+  storageConnectionId?: string | null;
+  objectKey?: string | null;
+  size?: number | null;
+  checksum?: string | null;
+};
+
+export interface RustRunResultsSnapshot {
+  runId: number | string;
+  projectId: string;
+  results: Array<Record<string, unknown>>;
+  steps: Array<Record<string, unknown>>;
+  attachments: AttachmentMeta[];
+  history: Array<Record<string, unknown> & { name: string }>;
+}
+
+type EnrichAttachment = (
+  attachment: AttachmentMeta,
+  runId: number,
+) => {
+  isTrace?: boolean;
+  traceViewerUrl?: string;
+  traceAssetUrl?: string;
+  traceTokenExpiresAt?: string;
+} | null;
+
+interface RunResultsSnapshot {
+  results: Array<Record<string, unknown>>;
+  steps: Array<Record<string, unknown>>;
+  attachments: AttachmentMeta[];
+  historyByName: Map<string, ResultHistoryItem[]>;
+}
+
 export class TestResultsQueryService {
 
   constructor(private readonly dataSource: DataSource) {}
@@ -50,16 +90,15 @@ export class TestResultsQueryService {
   async getResultsForRun(
     runId: number,
     projectId: string,
-    enrichAttachment?: (
-      attachment: AttachmentMeta,
-      runId: number,
-    ) => {
-      isTrace?: boolean;
-      traceViewerUrl?: string;
-      traceAssetUrl?: string;
-      traceTokenExpiresAt?: string;
-    } | null,
+    enrichAttachment?: EnrichAttachment,
   ): Promise<TestResultsForRunResponse> {
+    const snapshot = await this.readSnapshot(runId, projectId);
+    const response = this.assembleResponse(runId, snapshot, enrichAttachment);
+    console.log(`Found ${response.total} test results with steps for run ${runId}`);
+    return response;
+  }
+
+  private async readSnapshot(runId: number, projectId: string): Promise<RunResultsSnapshot> {
     const attachmentTables = await this.detectAttachmentTables();
 
     const [results, steps, attachments] = await Promise.all([
@@ -67,14 +106,21 @@ export class TestResultsQueryService {
       this.fetchSteps(runId),
       this.fetchAttachments(runId, attachmentTables),
     ]);
+    const historyByName = await this.fetchHistory(results, projectId);
+    return { results, steps, attachments, historyByName };
+  }
 
+  private assembleResponse(
+    runId: number,
+    { results, steps, attachments, historyByName }: RunResultsSnapshot,
+    enrichAttachment?: EnrichAttachment,
+  ): TestResultsForRunResponse {
     const attachmentsByStep = this.groupAttachmentsByStep(
       attachments,
       runId,
       enrichAttachment,
     );
     const stepsByResult = this.buildStepTree(steps, attachmentsByStep);
-    const historyByName = await this.fetchHistory(results, projectId);
 
     const enrichedResults = results.map((result: Record<string, unknown>) => {
       const resultSteps: StepNode[] =
@@ -122,27 +168,51 @@ export class TestResultsQueryService {
       ),
     };
 
-    console.log(`Found ${enrichedResults.length} test results with steps for run ${runId}`);
-
     return { items: enrichedResults, total: enrichedResults.length, meta };
+  }
+
+  async getResultsForRunFromSnapshot(
+    runId: number,
+    snapshot: RustRunResultsSnapshot,
+    enrichAttachment?: (
+      attachment: AttachmentMeta,
+      runId: number,
+    ) => {
+      isTrace?: boolean;
+      traceViewerUrl?: string;
+      traceAssetUrl?: string;
+      traceTokenExpiresAt?: string;
+    } | null,
+  ): Promise<TestResultsForRunResponse> {
+    const historyByName = new Map<string, ResultHistoryItem[]>();
+    for (const historyRow of snapshot.history) {
+      const { name, ...historyItem } = historyRow;
+      delete historyItem.ordinal;
+      if (!name) continue;
+      const history = historyByName.get(name) ?? [];
+      history.push(historyItem as unknown as ResultHistoryItem);
+      historyByName.set(name, history);
+    }
+
+    const response = this.assembleResponse(
+      runId,
+      {
+        results: snapshot.results,
+        steps: snapshot.steps,
+        attachments: snapshot.attachments,
+        historyByName,
+      },
+      enrichAttachment,
+    );
+    console.log(`Found ${response.total} test results with steps for run ${runId}`);
+    return response;
   }
 
   async findAttachmentForRun(
     numericRunId: number,
     attachmentId: string,
-  ): Promise<{
-    id: string;
-    name: string;
-    type: string;
-    source: string;
-    content: Buffer | string | null;
-    storageType?: string | null;
-    storageBucket?: string | null;
-    storageConnectionId?: string | null;
-    objectKey?: string | null;
-    size?: number | null;
-    checksum?: string | null;
-  } | null> {
+    projectId?: string,
+  ): Promise<RunAttachment | null> {
     const tables = await this.detectAttachmentTables();
 
     if (tables.hasTestAttachments) {
@@ -164,10 +234,12 @@ export class TestResultsQueryService {
         LEFT JOIN test_step ts ON ts.id = ta."stepId"
         INNER JOIN test_result tr
           ON tr.id = COALESCE(ta."testResultId", ts."testResultId")
+        INNER JOIN test_run run ON run.id = tr."testRunId"
         WHERE tr."testRunId" = $1 AND ta.id::text = $2
+          AND ($3::text IS NULL OR run."projectId" = $3 OR ($3 = 'default' AND run."projectId" IS NULL))
         LIMIT 1
         `,
-        [numericRunId, attachmentId],
+        [numericRunId, attachmentId, projectId ?? null],
       );
       if (rows?.[0]) return rows[0];
     }
@@ -179,10 +251,12 @@ export class TestResultsQueryService {
         FROM public.test_step_attachment tsa
         INNER JOIN test_step ts ON ts.id = tsa."stepId"
         INNER JOIN test_result tr ON tr.id = ts."testResultId"
+        INNER JOIN test_run run ON run.id = tr."testRunId"
         WHERE tr."testRunId" = $1 AND tsa.id::text = $2
+          AND ($3::text IS NULL OR run."projectId" = $3 OR ($3 = 'default' AND run."projectId" IS NULL))
         LIMIT 1
         `,
-        [numericRunId, attachmentId],
+        [numericRunId, attachmentId, projectId ?? null],
       );
       if (rows?.[0]) return rows[0];
     }
@@ -209,7 +283,7 @@ export class TestResultsQueryService {
     runId: number,
   ): Promise<Array<Record<string, unknown>>> {
     return this.dataSource.query(
-      `SELECT tr.* FROM test_result tr WHERE tr."testRunId" = $1 ORDER BY tr."startTime" DESC`,
+      `SELECT tr.* FROM test_result tr WHERE tr."testRunId" = $1 ORDER BY tr."startTime" DESC, tr.id DESC`,
       [runId],
     );
   }
@@ -227,7 +301,7 @@ export class TestResultsQueryService {
       FROM test_step ts
       INNER JOIN test_result tr ON tr.id = ts."testResultId"
       WHERE tr."testRunId" = $1
-      ORDER BY ts."startTime" ASC
+      ORDER BY ts."startTime" ASC, ts.id ASC
       `,
       [runId],
     );
@@ -262,21 +336,16 @@ export class TestResultsQueryService {
 
     if (selects.length === 0) return [];
 
-    return this.dataSource.query(selects.join("\nUNION ALL\n"), [runId]);
+    return this.dataSource.query(
+      `${selects.join("\nUNION ALL\n")}\nORDER BY id ASC, name ASC, type ASC, source ASC, "stepId" ASC`,
+      [runId],
+    );
   }
 
   private groupAttachmentsByStep(
     attachments: AttachmentMeta[],
     runId: number,
-    enrichFn?: (
-      attachment: AttachmentMeta,
-      runId: number,
-    ) => {
-      isTrace?: boolean;
-      traceViewerUrl?: string;
-      traceAssetUrl?: string;
-      traceTokenExpiresAt?: string;
-    } | null,
+    enrichFn?: EnrichAttachment,
   ): Map<string, StepNode["attachments"]> {
     const map = new Map<string, NonNullable<StepNode["attachments"]>>();
 
@@ -374,7 +443,7 @@ export class TestResultsQueryService {
       FROM test_result tr
       INNER JOIN test_run run ON run.id = tr."testRunId"
       WHERE tr.name = ANY($1) AND run."projectId" = $2
-      ORDER BY tr."startTime" DESC
+      ORDER BY tr."startTime" DESC, tr.id DESC
       `,
       [resultNames, projectId],
     );

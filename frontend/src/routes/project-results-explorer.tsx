@@ -1080,7 +1080,7 @@ function ResultDetail({
   const hasStoredProConfig = licenseConfigQuery.data?.mode === 'pro_self_hosted' && licenseConfigQuery.data?.hasStoredLicense === true
   const isProLicensed = Boolean(capabilitiesQuery.data?.licensed) || hasStoredProConfig
   const detailContributions = resultDetailContributions(frontendExtensions)
-    .filter((contribution) => isFrontendContributionEntitled(contribution.requiredEntitlement, isProLicensed))
+    .filter((contribution) => isFrontendContributionEntitled(contribution.requiredEntitlement, isProLicensed, capabilitiesQuery.data?.bundledEntitlements))
   const contributionIds = new Set(detailContributions.map((contribution) => `extension:${contribution.id}`))
   const tab = requestedTab !== 'overview' && !['attachments', 'history', 'retries', 'steps'].includes(requestedTab) && !contributionIds.has(requestedTab)
     ? 'overview'

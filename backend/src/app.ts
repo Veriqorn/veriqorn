@@ -70,10 +70,14 @@ export const attachWebSocketHandler = (app: Elysia, services: AppServices): Elys
       const id = randomUUID();
       ws.data = { id };
       const projects = await services.projects.listProjects(false);
+      const candidates = projects.map((project) => project.id);
+      const rustProjectIds = user.role !== "admin" && services.config.rustProjectAccessReadsEnabled
+        ? await services.rustRuns?.getProjectSubscriptions?.(Number.parseInt(user.sub, 10), candidates)
+        : undefined;
       const projectIds = user.role === "admin"
-        ? projects.map((project) => project.id)
-        : (await Promise.all(projects.map(async (project) =>
-            (await services.projectAccess.hasProjectAccess(user.sub, project.id)) ? project.id : undefined,
+        ? candidates
+        : rustProjectIds ?? (await Promise.all(candidates.map(async (projectId) =>
+            (await services.projectAccess.hasProjectAccess(user.sub, projectId)) ? projectId : undefined,
           ))).filter((projectId): projectId is string => Boolean(projectId));
       wsClients.set(id, { projectIds: new Set(projectIds), ws: ws.raw ?? ws, sub: {} });
     },

@@ -526,7 +526,7 @@ export interface AiAnalysisContractsResponse {
   repositoryContexts: AiAnalysisRepositoryContext[];
 }
 
-export type AiAnalysisEditionMode = 'oss_stub' | 'pro_self_hosted';
+export type AiAnalysisEditionMode = 'oss_stub' | 'pro_self_hosted' | 'open_self_hosted';
 
 export interface AiAnalysisFeatureAvailability {
   enabled: boolean;
@@ -551,7 +551,8 @@ export interface AiAnalysisLicenseSummary {
 
 export interface AiAnalysisCapabilitiesResponse {
   mode: AiAnalysisEditionMode;
-  status: 'stub' | 'licensed' | 'invalid' | 'expired';
+  status: 'stub' | 'licensed' | 'invalid' | 'expired' | 'bundled';
+  bundledEntitlements?: string[];
   licensed: boolean;
   upgradeUrl: string | null;
   message: string;

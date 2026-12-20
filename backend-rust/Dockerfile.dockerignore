@@ -1,0 +1,7 @@
+**
+!backend-rust/
+!backend-rust/Cargo.toml
+!backend-rust/Cargo.lock
+!backend-rust/src/
+!backend-rust/src/**
+!backend-rust/THIRD-PARTY-NOTICES.txt

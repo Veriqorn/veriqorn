@@ -184,7 +184,7 @@ export function AppShell() {
   const visibleNavigation = sidebarNavigation.filter((item) => item.id !== 'settings' && (!item.requiresPro || isProLicensed))
   const settingsNavigation = sidebarNavigation.find((item) => item.id === 'settings')
   const visibleExtensionNavigation = navigationContributions(frontendExtensions)
-    .filter((item) => isFrontendContributionEntitled(item.requiredEntitlement, isProLicensed))
+    .filter((item) => isFrontendContributionEntitled(item.requiredEntitlement, isProLicensed, capabilitiesQuery.data?.bundledEntitlements))
   const selectableProjects = projects.filter((project) => !project.isArchived)
   const shellMeta = resolveShellMeta(location.pathname)
   const showExpandedContent = !isSidebarCollapsed || isMobileNavOpen

@@ -28,7 +28,22 @@ const createMemoryRepository = () => {
   return {
     entries,
     repository: repository as unknown as Repository<TestCaseIdRegistry>,
-    dataSource: { query: async () => [{ testCaseId: nextValue++ }] },
+    dataSource: { query: async (sql: string, args: unknown[] = []) => {
+      if (sql.includes("test_case_id_sequence")) return [{ testCaseId: nextValue++ }];
+      const [projectId, testCaseId, identity, name] = args as [string, string, string, string | null];
+      let row = entries.find((item) => item.projectId === projectId && item.testCaseId === testCaseId);
+      if (!row) {
+        row = { id: crypto.randomUUID(), projectId, testCaseId, testIdentity: identity, testName: name, status: "claimed", conflictCount: 0, claimedAt: new Date(), lastSeenAt: new Date(), createdAt: new Date(), updatedAt: new Date() };
+        entries.push(row);
+      } else if (row.testIdentity === identity) {
+        row.status = row.conflictCount > 0 ? "conflicted" : "claimed";
+        row.claimedAt ??= new Date();
+        if (name !== null) row.testName = name;
+      } else {
+        row.status = "conflicted"; row.conflictCount++; row.lastConflictingIdentity = identity; row.lastConflictingName = name;
+      }
+      return [{ owner: row.testIdentity }];
+    } },
   };
 };
 

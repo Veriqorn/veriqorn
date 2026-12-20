@@ -4,7 +4,7 @@ import { compare, getRounds as bcryptGetRounds, hash as bcryptHash } from "bcryp
 import { SignJWT, jwtVerify } from "jose";
 import { ObjectStorageService as MinioStorageService } from "./object-storage";
 export { ObjectStorageService as MinioStorageService } from "./object-storage";
-import { DataSource, Repository } from "typeorm";
+import { DataSource, EntityManager, Repository } from "typeorm";
 import type { LlmChatMessage, LlmServicePort } from "@veriqorn/contracts";
 
 import { User } from "./entities/user.entity";
@@ -33,12 +33,13 @@ import { TestRerunJobItem } from "./entities/test-rerun-job-item.entity";
 import { TestCaseIdRegistry } from "./entities/test-case-id-registry.entity";
 import { TestCaseIdRegistryService } from "./domain/test-case-id-registry";
 import type { AppConfig } from "./config";
-import { EntitlementService } from "./entitlements";
+import { EntitlementService, type EntitlementId } from "./entitlements";
 import { InstallationIdentityService } from "./installation-identity";
 import { AiEditionNativeService } from "./legacy-v2-entitlements";
 export { AiEditionNativeService, type AiCapabilitiesResponse } from "./legacy-v2-entitlements";
 import { ExtensionServiceRegistry } from "./extension-service-registry";
 import { HttpError } from "./errors";
+import { RustRunsReaderClient, type RustApiKeyUser } from "./rust-runs-client";
 import type { AuthUser } from "./http";
 
 type DashboardVisualizationType = "stat" | "line" | "bar" | "area" | "pie" | "table";
@@ -409,25 +410,42 @@ export class PlatformUpdateService {
 
 class AuthService {
   private readonly secret: Uint8Array;
+  private readonly rustJwtPolicyProof: string;
   private static readonly dummyPasswordHash = "$2b$12$9y3hDjrO6syhHc9ErDtQheLz652YFiUWcdPL5VJYnpFXQq3lNpm1q";
 
   constructor(
     private readonly userRepository: Repository<User>,
     private readonly apiKeyRepository: Repository<ApiKey>,
     private readonly config: AppConfig,
+    private readonly rustSessionReader?: (userId: number, version: number) => Promise<AuthUser | null | undefined>,
+    private readonly rustApiKeyReader?: (keyHash: string) => Promise<RustApiKeyUser | null | undefined>,
+    private readonly rustApiKeyTouch?: (id: number, keyHash: string, usedAt: Date) => Promise<boolean>,
+    private readonly rustSessionRevoker?: (userId: number) => Promise<void>,
+    private readonly rustJwtVerifier?: (token: string, policyProof: string) => Promise<AuthUser | null | undefined>,
+    private readonly rustJwtIssuer?: (claims: string, proof: string) => Promise<string | null | undefined>,
   ) {
     this.secret = encoder.encode(config.jwtSecret);
+    this.rustJwtPolicyProof = createHmac("sha256", this.secret)
+      .update(JSON.stringify(["veriqorn-rust-jwt-policy-v1", config.jwtIssuer, config.jwtAudience])).digest("base64url");
   }
 
   async login(email: string, password: string): Promise<{ user: AuthUser; accessToken: string }> {
-    const user = await this.userRepository.findOne({ where: { email } });
+    let user = await this.userRepository.findOne({ where: { email } });
     const valid = await compare(password, user?.password || AuthService.dummyPasswordHash);
     if (!user || !user.password || !valid) {
       throw new HttpError(401, "AUTH_INVALID", "Invalid email or password");
     }
+    const sessionVersion = user.sessionVersion ?? 0;
     if (bcryptGetRounds(user.password) < 12) {
-      user.password = await bcryptHash(password, 12);
-      await this.userRepository.save(user);
+      const upgraded = await bcryptHash(password, 12);
+      const result = await this.userRepository.update({ id: user.id, password: user.password, sessionVersion }, { password: upgraded });
+      if (result.affected !== 1) {
+        const refreshed = await this.userRepository.findOneBy({ id: user.id });
+        if (!refreshed?.password || refreshed.sessionVersion !== sessionVersion || !await compare(password, refreshed.password)) {
+          throw new HttpError(401, "AUTH_INVALID", "Invalid email or password");
+        }
+        user = refreshed;
+      }
     }
 
     const authUser: AuthUser = {
@@ -437,13 +455,22 @@ class AuthService {
       role: user.role,
     };
 
-    const accessToken = await new SignJWT({ ...authUser, sv: user.sessionVersion ?? 0 })
+    const issuedAt = Math.floor(Date.now() / 1000);
+    const claims = { ...authUser, sv: sessionVersion, iss: this.config.jwtIssuer, aud: this.config.jwtAudience, iat: issuedAt, exp: issuedAt + 86_400 };
+    if (this.rustJwtIssuer) {
+      const encoded = JSON.stringify(claims);
+      const proof = createHmac("sha256", this.secret).update("veriqorn-rust-jwt-issue-v1\0").update(encoded).digest("base64url");
+      const issued = await this.rustJwtIssuer(encoded, proof);
+      if (issued === null) throw new HttpError(401, "AUTH_INVALID", "Invalid email or password");
+      if (issued) {
+        const verified = await jwtVerify(issued, this.secret, {
+          algorithms: ["HS256"], issuer: this.config.jwtIssuer, audience: this.config.jwtAudience,
+        }).catch(() => undefined);
+        if (verified) return { user: authUser, accessToken: issued };
+      }
+    }
+    const accessToken = await new SignJWT(claims)
       .setProtectedHeader({ alg: "HS256" })
-      .setSubject(authUser.sub)
-      .setIssuer(this.config.jwtIssuer)
-      .setAudience(this.config.jwtAudience)
-      .setIssuedAt()
-      .setExpirationTime("1d")
       .sign(this.secret);
 
     return { user: authUser, accessToken };
@@ -454,6 +481,9 @@ class AuthService {
       return this.verifyApiKey(token);
     }
     try {
+      const rustSession = await this.rustJwtVerifier?.(token, this.rustJwtPolicyProof);
+      if (rustSession) return rustSession;
+      if (rustSession === null) throw new HttpError(401, "AUTH_INVALID", "Authentication failed");
       const { payload } = await jwtVerify(token, this.secret, {
         algorithms: ["HS256"],
 
@@ -465,8 +495,12 @@ class AuthService {
         throw new HttpError(401, "AUTH_INVALID", "Authentication failed");
       }
 
+      const version = Number(payload.sv ?? 0);
+      const rustUser = await this.rustSessionReader?.(userId, version);
+      if (rustUser) return rustUser;
+      if (rustUser === null) throw new HttpError(401, "AUTH_INVALID", "Authentication failed");
       const user = await this.userRepository.findOne({ where: { id: userId } });
-      if (!user || Number(payload.sv ?? 0) !== (user.sessionVersion ?? 0)) {
+      if (!user || version !== (user.sessionVersion ?? 0)) {
         throw new HttpError(401, "AUTH_INVALID", "User not found");
       }
 
@@ -483,6 +517,18 @@ class AuthService {
 
   private async verifyApiKey(token: string): Promise<AuthUser> {
     const keyHash = createHash("sha256").update(token).digest("hex");
+    const rustKey = await this.rustApiKeyReader?.(keyHash);
+    if (rustKey !== undefined) {
+      if (!rustKey || (rustKey.expiresAt && rustKey.expiresAt.getTime() <= Date.now())) {
+        throw new HttpError(401, "AUTH_INVALID", "Authentication failed");
+      }
+      const lastUsedAt = new Date();
+      const touched = this.rustApiKeyTouch
+        ? await this.rustApiKeyTouch(rustKey.id, keyHash, lastUsedAt)
+        : Boolean((await this.apiKeyRepository.update({ id: rustKey.id, keyHash }, { lastUsedAt })).affected);
+      if (!touched) throw new HttpError(401, "AUTH_INVALID", "Authentication failed");
+      return rustKey.user;
+    }
     const apiKey = await this.apiKeyRepository.findOne({ where: { keyHash } });
     if (!apiKey || (apiKey.expiresAt && apiKey.expiresAt.getTime() <= Date.now())) {
       throw new HttpError(401, "AUTH_INVALID", "Authentication failed");
@@ -497,7 +543,8 @@ class AuthService {
   async revoke(user: AuthUser): Promise<void> {
     const id = Number.parseInt(user.sub, 10);
     if (!Number.isInteger(id) || id <= 0) return;
-    await this.userRepository.increment({ id }, "sessionVersion", 1);
+    if (this.rustSessionRevoker) await this.rustSessionRevoker(id);
+    else await this.userRepository.increment({ id }, "sessionVersion", 1);
   }
 }
 
@@ -505,10 +552,19 @@ class ProfileService {
   constructor(
     private readonly apiKeyRepository: Repository<ApiKey>,
     private readonly userRepository: Repository<User>,
+    private readonly rustKeyWriter?: Pick<RustRunsReaderClient, "createProfileApiKey" | "revokeProfileApiKey">,
+    private readonly rustProfileWriter?: Pick<RustRunsReaderClient, "updateAccountName" | "updateAccountPasswordHash">,
+    private readonly rustKeyReader?: RustRunsReaderClient["listProfileApiKeys"],
   ) {}
 
   async updateProfile(user: AuthUser, body: { name: string }) {
-    const entity = await this.userRepository.findOne({ where: { id: Number.parseInt(user.sub, 10) } });
+    const userId = Number.parseInt(user.sub, 10);
+    if (this.rustProfileWriter) {
+      const saved = await this.rustProfileWriter.updateAccountName(userId, body.name.trim());
+      if (!saved) throw new HttpError(404, "PROFILE_NOT_FOUND", "User not found");
+      return { email: saved.email, id: saved.sub, name: saved.name, role: saved.role };
+    }
+    const entity = await this.userRepository.findOne({ where: { id: userId } });
     if (!entity) {
       throw new HttpError(404, "PROFILE_NOT_FOUND", "User not found");
     }
@@ -534,7 +590,14 @@ class ProfileService {
       throw new HttpError(400, "PROFILE_PASSWORD_INVALID", "Current password is incorrect");
     }
 
-    entity.password = await bcryptHash(body.newPassword, 12);
+    const passwordHash = await bcryptHash(body.newPassword, 12);
+    if (this.rustProfileWriter) {
+      if (!await this.rustProfileWriter.updateAccountPasswordHash(entity.id, entity.sessionVersion ?? 0, passwordHash)) {
+        throw new HttpError(409, "PROFILE_SESSION_CHANGED", "Session changed during the password update");
+      }
+      return { success: true };
+    }
+    entity.password = passwordHash;
     entity.sessionVersion = (entity.sessionVersion ?? 0) + 1;
     await this.userRepository.save(entity);
     return { success: true };
@@ -542,14 +605,15 @@ class ProfileService {
 
   async createApiKey(user: AuthUser, body: { name?: string; expiresAt?: string }) {
     const rawKey = `qarp_${randomBytes(32).toString("hex")}`;
-    const apiKey = this.apiKeyRepository.create({
+    const fields = {
       userId: Number.parseInt(user.sub, 10),
       keyHash: createHash("sha256").update(rawKey).digest("hex"),
       keyPrefix: rawKey.slice(0, 12),
       name: body.name?.trim() || "Unnamed Key",
       expiresAt: body.expiresAt ? new Date(body.expiresAt) : null,
-    });
-    const saved = await this.apiKeyRepository.save(apiKey);
+    };
+    if (this.rustKeyWriter) return { ...await this.rustKeyWriter.createProfileApiKey(fields), key: rawKey };
+    const saved = await this.apiKeyRepository.save(this.apiKeyRepository.create(fields));
 
     return {
       id: saved.id,
@@ -563,8 +627,11 @@ class ProfileService {
   }
 
   async listApiKeys(user: AuthUser) {
+    const userId = Number.parseInt(user.sub, 10);
+    const rustKeys = await this.rustKeyReader?.(userId);
+    if (rustKeys !== undefined) return rustKeys;
     const keys = await this.apiKeyRepository.find({
-      where: { userId: Number.parseInt(user.sub, 10) },
+      where: { userId },
       order: { createdAt: "DESC" },
     });
 
@@ -579,8 +646,15 @@ class ProfileService {
   }
 
   async deleteApiKey(user: AuthUser, keyId: number) {
+    const userId = Number.parseInt(user.sub, 10);
+    if (this.rustKeyWriter) {
+      if (!await this.rustKeyWriter.revokeProfileApiKey(userId, keyId)) {
+        throw new HttpError(403, "PROFILE_FORBIDDEN", "API key not found or access denied");
+      }
+      return { deleted: true };
+    }
     const key = await this.apiKeyRepository.findOne({ where: { id: keyId } });
-    if (!key || key.userId !== Number.parseInt(user.sub, 10)) {
+    if (!key || key.userId !== userId) {
       throw new HttpError(403, "PROFILE_FORBIDDEN", "API key not found or access denied");
     }
 
@@ -589,12 +663,14 @@ class ProfileService {
   }
 }
 
-class RunsService {
+export class RunsService {
   constructor(
     private readonly testRunRepository: Repository<TestRun>,
     private readonly testResultRepository: Repository<TestResult>,
     private readonly projectsService: LegacyProjectsService,
     private readonly notifications?: Pick<NotificationsNativeService, "dispatchRunCompleted">,
+    private readonly rustRunWriter?: (run: TestRun) => Promise<number>,
+    private readonly rustRunUpdater?: (projectId: string, run: TestRun) => Promise<void>,
   ) {}
 
   private async resolveProjectId(projectId?: string): Promise<string> {
@@ -694,6 +770,10 @@ class RunsService {
       projectId: scopedProjectId,
     });
 
+    if (this.rustRunWriter) {
+      testRun.id = await this.rustRunWriter(testRun);
+      return testRun;
+    }
     return this.testRunRepository.save(testRun);
   }
 
@@ -701,7 +781,9 @@ class RunsService {
     const run = await this.getTestRun(id, projectId);
     run.status = "completed";
     run.endTime = new Date();
-    const saved = await this.testRunRepository.save(run);
+    let saved: TestRun;
+    if (this.rustRunUpdater) { await this.rustRunUpdater(await this.resolveProjectId(projectId), run); saved = run; }
+    else saved = await this.testRunRepository.save(run);
 
     if (this.notifications) {
       try {
@@ -721,6 +803,7 @@ class RunsService {
     const run = await this.getTestRun(id, projectId);
     run.status = "failed";
     run.endTime = new Date();
+    if (this.rustRunUpdater) { await this.rustRunUpdater(await this.resolveProjectId(projectId), run); return run; }
     return this.testRunRepository.save(run);
   }
 
@@ -793,6 +876,7 @@ class RunsService {
 
     const [items, total] = await query
       .orderBy(`run.${sortBy}`, sortOrder)
+      .addOrderBy("run.id", sortOrder)
       .skip((page - 1) * limit)
       .take(limit)
       .getManyAndCount();
@@ -1293,7 +1377,28 @@ class DashboardService {
 // Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬ SimpleSettingsService Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
 export class SimpleSettingsService {
-  constructor(private readonly repo: Repository<Settings>) {}
+  constructor(
+    private readonly repo: Repository<Settings>,
+    private readonly aiIndexCatalogSettingsLockEnabled = false,
+  ) {}
+
+  private isScopedAiIndexCatalogSetting(key: string, projectId?: string): projectId is string {
+    return (key === "aiAnalysisIndexCatalog" || key === "aiAnalysisIndexCatalogFull")
+      && typeof projectId === "string" && projectId.length > 0
+      && Buffer.byteLength(projectId, "utf8") <= 64 && !projectId.includes(":");
+  }
+
+  private async withAiIndexCatalogProjectLock<T>(projectId: string, operation: (manager: EntityManager) => Promise<T>): Promise<T> {
+    return this.repo.manager.transaction(async (manager) => {
+      // Use the same transaction-scoped lock as paired publication. A hash collision
+      // only serializes unrelated projects; it cannot allow same-project interleaving.
+      await manager.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [`veriqorn/ai-index-catalog-pair:${projectId}`],
+      );
+      return operation(manager);
+    });
+  }
 
   private buildKey(key: string, projectId?: string): string {
     return projectId ? `${key}:${projectId}` : key;
@@ -1306,6 +1411,16 @@ export class SimpleSettingsService {
   }
 
   async set(key: string, value: string, projectId?: string): Promise<void> {
+    if (this.aiIndexCatalogSettingsLockEnabled && this.isScopedAiIndexCatalogSetting(key, projectId)) {
+      const fullKey = this.buildKey(key, projectId);
+      await this.withAiIndexCatalogProjectLock(projectId, async (manager) => {
+        await manager.query(
+          "INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+          [fullKey, value],
+        );
+      });
+      return;
+    }
     const fullKey = this.buildKey(key, projectId);
     const existing = await this.repo.findOne({ where: { key: fullKey } });
     if (existing) {
@@ -1317,7 +1432,52 @@ export class SimpleSettingsService {
     }
   }
 
+  async setAiIndexCatalogPair(projectId: string, summary: string, full: string): Promise<void> {
+    if (!projectId || Buffer.byteLength(projectId, "utf8") > 64 || projectId.includes(":")) {
+      throw new Error("Invalid project ID for AI index catalog publication");
+    }
+    await this.withAiIndexCatalogProjectLock(projectId, async (manager) => {
+      await manager.query(
+        "INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        [`aiAnalysisIndexCatalog:${projectId}`, summary],
+      );
+      await manager.query(
+        "INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        [`aiAnalysisIndexCatalogFull:${projectId}`, full],
+      );
+    });
+  }
+
+  async setIfAbsent(key: string, value: string, projectId?: string): Promise<boolean> {
+    if (this.aiIndexCatalogSettingsLockEnabled && this.isScopedAiIndexCatalogSetting(key, projectId)) {
+      const fullKey = this.buildKey(key, projectId);
+      return this.withAiIndexCatalogProjectLock(projectId, async (manager) => {
+        const inserted = await manager.query(
+          "INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING RETURNING key",
+          [fullKey, value],
+        ) as Array<{ key: string }>;
+        return inserted.length === 1;
+      });
+    }
+    const fullKey = this.buildKey(key, projectId);
+    const result = await this.repo.createQueryBuilder()
+      .insert()
+      .into(Settings)
+      .values({ key: fullKey, value })
+      .orIgnore()
+      .returning("key")
+      .execute();
+    return Array.isArray(result.raw) && result.raw.length === 1;
+  }
+
   async delete(key: string, projectId?: string): Promise<void> {
+    if (this.aiIndexCatalogSettingsLockEnabled && this.isScopedAiIndexCatalogSetting(key, projectId)) {
+      const fullKey = this.buildKey(key, projectId);
+      await this.withAiIndexCatalogProjectLock(projectId, async (manager) => {
+        await manager.query("DELETE FROM settings WHERE key = $1", [fullKey]);
+      });
+      return;
+    }
     const fullKey = this.buildKey(key, projectId);
     await this.repo.delete({ key: fullKey });
   }
@@ -1390,12 +1550,17 @@ type NotificationDispatchSummary = {
   results: NotificationDispatchResult[];
 };
 
+class RustDeliveryWriteError extends Error {}
+
 export class NotificationsNativeService {
   constructor(
     private readonly deliveryRepo: Repository<NotificationDelivery>,
     private readonly testResultRepo: Repository<TestResult>,
     private readonly settings: SimpleSettingsService,
     private readonly outboundAllowedHosts: string[] = [],
+    private readonly rustDeliveryWriter?: (record: Partial<NotificationDelivery>) => Promise<void>,
+    private readonly rustEventSelector?: (projectId: string, events: NotificationRunEvent[], failed: number, broken: number) => Promise<NotificationRunEvent | null | undefined>,
+    private readonly rustMessageComposer?: RustRunsReaderClient["composeNotificationMessage"],
   ) {}
 
   async getRulesRaw(projectId: string): Promise<unknown> {
@@ -1439,7 +1604,10 @@ export class NotificationsNativeService {
     const rules = await this.getRulesRaw(scopedProjectId);
     if (!notificationsEnabled(rules)) return emptyNotificationDispatch();
 
-    const event = selectRunNotificationEvent(run, rules);
+    let remoteEvent: NotificationRunEvent | null | undefined;
+    try { remoteEvent = await this.rustEventSelector?.(scopedProjectId, getNotificationEvents(rules), run.stats?.failed ?? 0, run.stats?.broken ?? 0); }
+    catch { remoteEvent = undefined; }
+    const event = remoteEvent === undefined ? selectRunNotificationEvent(run, rules) : remoteEvent;
     if (!event) return emptyNotificationDispatch();
 
     const destinations = extractDestinations(rules).filter((d) => d.enabled !== false);
@@ -1469,6 +1637,17 @@ export class NotificationsNativeService {
       }
 
       const payload = buildRunNotificationPayload(run, scopedProjectId, event);
+      if (this.rustMessageComposer) {
+        const stats = run.stats ?? { broken: 0, failed: 0, passRate: 0, passed: 0, skipped: 0, total: 0 };
+        try {
+          const composed = await this.rustMessageComposer(scopedProjectId, event, {
+            name: String(run.name), status: String(run.status), passed: String(stats.passed), total: String(stats.total),
+            failed: String(stats.failed), broken: String(stats.broken), skipped: String(stats.skipped),
+            branch: run.branch ? String(run.branch) : null, environment: run.environment ? String(run.environment) : null,
+          });
+          if (composed && composed.title === payload.title && composed.message === payload.message) Object.assign(payload, composed);
+        } catch { /* Pure operation: retain the Bun payload. */ }
+      }
       results.push(await this.dispatchDestination(scopedProjectId, event, destination, payload, run.id, "summary"));
     }
 
@@ -1553,7 +1732,7 @@ export class NotificationsNativeService {
         };
         if (last.error) record.errorMessage = last.error;
         if (last.status === "sent") record.deliveredAt = new Date();
-        await this.deliveryRepo.save(this.deliveryRepo.create(record));
+        await this.saveDelivery(record);
       } catch { /* best-effort logging */ }
     }
 
@@ -1645,6 +1824,7 @@ export class NotificationsNativeService {
         responseCode: response.status,
       };
     } catch (error) {
+      if (error instanceof RustDeliveryWriteError) throw error;
       const message = error instanceof Error ? error.message : String(error);
       await this.saveDelivery({
         projectId,
@@ -1730,13 +1910,13 @@ export class NotificationsNativeService {
   }
 
   private async saveDelivery(record: Partial<NotificationDelivery>): Promise<void> {
-    await this.deliveryRepo.save(
-      this.deliveryRepo.create({
-        attempt: 1,
-        triggeredBy: "run-completion",
-        ...record,
-      }),
-    );
+    const fields: Partial<NotificationDelivery> = { attempt: 1, triggeredBy: "run-completion", ...record };
+    if (this.rustDeliveryWriter) {
+      try { await this.rustDeliveryWriter(fields); }
+      catch (error) { throw new RustDeliveryWriteError("Rust delivery write failed after dispatch", { cause: error }); }
+      return;
+    }
+    await this.deliveryRepo.save(this.deliveryRepo.create(fields));
   }
 }
 
@@ -2184,6 +2364,7 @@ export type AppServices = {
   projects: LegacyProjectsService;
   projectAccess: LegacyProjectAccessService;
   runs: RunsService;
+  rustRuns?: RustRunsReaderClient;
   dashboard: DashboardService;
   testResultsQuery: LegacyTestResultsQueryService;
   testCaseIds: TestCaseIdRegistryService;
@@ -2210,7 +2391,11 @@ export type AppServices = {
   platformUpdate: PlatformUpdateService;
 };
 
-export const createServices = async (config: AppConfig, dataSource: DataSource): Promise<AppServices> => {
+export const createServices = async (
+  config: AppConfig,
+  dataSource: DataSource,
+  bundledEntitlements?: readonly EntitlementId[],
+): Promise<AppServices> => {
   const userRepository = dataSource.getRepository(User);
   const apiKeyRepository = dataSource.getRepository(ApiKey);
   const projectRepository = dataSource.getRepository(Project);
@@ -2221,7 +2406,15 @@ export const createServices = async (config: AppConfig, dataSource: DataSource):
   const testAttachmentRepository = dataSource.getRepository(TestAttachment);
   const settingsRepository = dataSource.getRepository(Settings);
   const testCaseIdRegistryRepository = dataSource.getRepository(TestCaseIdRegistry);
+  const rustReader = config.rustRunsUrl && config.rustRunsToken ? new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken) : undefined;
   const testCaseIds = new TestCaseIdRegistryService(testCaseIdRegistryRepository, dataSource);
+  if (config.rustWritesEnabled) {
+    const rustWriter = config.rustRunsUrl && config.rustRunsToken ? new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken) : undefined;
+    testCaseIds.observe = async (projectId, testCaseId, testIdentity, testName) => {
+      if (!rustWriter) throw new Error("Rust writer is not configured");
+      return rustWriter.observeTestCaseId(projectId, testCaseId, testIdentity, testName);
+    };
+  }
 
   const projects = new LegacyProjectsService(projectRepository as any, dataSource as any);
   const projectAccess = new LegacyProjectAccessService(
@@ -2229,16 +2422,18 @@ export const createServices = async (config: AppConfig, dataSource: DataSource):
     userRepository as any,
     projectRepository as any,
     projects as any,
+    config.rustProjectAccessReadsEnabled ? rustReader?.listProjectMembers.bind(rustReader) : undefined,
   );
-  const settingsSvc = new SimpleSettingsService(settingsRepository);
+  const settingsSvc = new SimpleSettingsService(settingsRepository, config.aiIndexCatalogSettingsLockEnabled);
   const minio = new MinioStorageService(config, settingsSvc, undefined, action =>
     dataSource.transaction(async manager => {
       await manager.query("SELECT pg_advisory_xact_lock(1763800000)");
-      return action(new SimpleSettingsService(manager.getRepository(Settings)));
+      return action(new SimpleSettingsService(manager.getRepository(Settings), config.aiIndexCatalogSettingsLockEnabled));
     }),
   );
   await minio.initialize();
 
+  const allureReader = config.rustAllureScalarsEnabled && config.rustRunsUrl && config.rustRunsToken ? new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken) : undefined;
   const allureImport = new LegacyAllureImportService(
     testResultRepository as any,
     testStepRepository as any,
@@ -2247,6 +2442,35 @@ export const createServices = async (config: AppConfig, dataSource: DataSource):
     dataSource as any,
     minio as any,
     testCaseIds,
+    allureReader?.normalizeAllureScalars.bind(allureReader),
+    config.rustWritesEnabled && config.rustAllureResultsEnabled ? async (projectId, result) => {
+      if (!config.rustRunsUrl || !config.rustRunsToken) throw new Error("Rust writer is not configured");
+      await new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken).createAllureResult(projectId, result);
+    } : undefined,
+    config.rustWritesEnabled && config.rustAllureStepsEnabled ? async (scope, step) => {
+      if (!config.rustRunsUrl || !config.rustRunsToken) throw new Error("Rust writer is not configured");
+      return new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken).createAllureStep(scope, step);
+    } : undefined,
+    config.rustWritesEnabled && config.rustAllureAttachmentReferencesEnabled ? async (reference) => {
+      if (!config.rustRunsUrl || !config.rustRunsToken) throw new Error("Rust writer is not configured");
+      return new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken).createAllureAttachmentReference(reference);
+    } : undefined,
+    config.rustWritesEnabled && config.rustAllureObjectMetadataEnabled ? async (metadata) => {
+      if (!config.rustRunsUrl || !config.rustRunsToken) throw new Error("Rust writer is not configured");
+      await new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken).updateAllureObjectMetadata(metadata);
+    } : undefined,
+    config.rustWritesEnabled && config.rustAllureInlineContentEnabled ? async (metadata, content) => {
+      if (!config.rustRunsUrl || !config.rustRunsToken) throw new Error("Rust writer is not configured");
+      await new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken).updateAllureInlineContent(metadata, content);
+    } : undefined,
+    config.rustWritesEnabled && config.rustAllureResultAttachmentsEnabled ? async (attachment) => {
+      if (!config.rustRunsUrl || !config.rustRunsToken) throw new Error("Rust writer is not configured");
+      return new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken).createAllureResultAttachment(attachment);
+    } : undefined,
+    config.rustWritesEnabled && config.rustAllureMergeDeleteEnabled ? async (projectId, runId, names) => {
+      if (!config.rustRunsUrl || !config.rustRunsToken) throw new Error("Rust writer is not configured");
+      return new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken).deleteAllureMergeResults(projectId, runId, names);
+    } : undefined,
   );
 
   const notificationDeliveryRepository = dataSource.getRepository(NotificationDelivery);
@@ -2255,7 +2479,7 @@ export const createServices = async (config: AppConfig, dataSource: DataSource):
 
   const installationIdentity = new InstallationIdentityService(settingsSvc);
   const aiEditionSvc = new AiEditionNativeService(settingsSvc, installationIdentity);
-  const entitlementSvc = new EntitlementService(installationIdentity, settingsSvc);
+  const entitlementSvc = new EntitlementService(installationIdentity, settingsSvc, bundledEntitlements);
   const extensionServices = new ExtensionServiceRegistry();
   const llmSvc = new ExtensionLlmProxy(extensionServices);
   const aiFailureAnalysis = new ExtensionAiFailureAnalysisProxy(extensionServices);
@@ -2264,16 +2488,43 @@ export const createServices = async (config: AppConfig, dataSource: DataSource):
   const indexingSvc = new ExtensionIndexingProxy(extensionServices);
   const kbSvc = new ExtensionKbProxy(extensionServices);
   const mcpSvc = new McpService(indexingSvc, llmSvc);
-  const notificationsSvc = new NotificationsNativeService(notificationDeliveryRepository, testResultRepository, settingsSvc, config.outboundAllowedHosts);
+  const notificationWriter = config.rustWritesEnabled
+    ? async (record: Partial<NotificationDelivery>) => {
+      if (!config.rustRunsUrl || !config.rustRunsToken) throw new Error("Rust writer is not configured");
+      await new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken).createNotificationDelivery(record);
+    }
+    : undefined;
+  const accountWriter = config.rustWritesEnabled && config.rustAccountWritesEnabled ? rustReader : undefined;
+  const notificationSelector = rustReader?.selectNotificationEvent.bind(rustReader);
+  const notificationMessage = config.rustNotificationMessageEnabled ? rustReader?.composeNotificationMessage.bind(rustReader) : undefined;
+  const notificationsSvc = new NotificationsNativeService(notificationDeliveryRepository, testResultRepository, settingsSvc, config.outboundAllowedHosts, notificationWriter, notificationSelector, notificationMessage);
 
   return {
     config,
     dataSource,
-    auth: new AuthService(userRepository, apiKeyRepository, config),
-    profile: new ProfileService(apiKeyRepository, userRepository),
+    auth: new AuthService(userRepository, apiKeyRepository, config,
+      config.rustAuthSessionReadsEnabled ? rustReader?.getSessionUser.bind(rustReader) : undefined,
+      config.rustAuthApiKeyReadsEnabled ? rustReader?.getApiKeyUser.bind(rustReader) : undefined,
+      config.rustWritesEnabled && config.rustAuthApiKeyTouchesEnabled ? rustReader?.touchApiKey.bind(rustReader) : undefined,
+      accountWriter?.revokeAccountSessions.bind(accountWriter),
+      config.rustAuthJwtEnabled ? rustReader?.verifySessionJwt.bind(rustReader) : undefined,
+      config.rustAuthJwtIssueEnabled && rustReader ? (claims, proof) => rustReader.issueSessionJwt(claims, proof) : undefined),
+    profile: new ProfileService(apiKeyRepository, userRepository,
+      config.rustWritesEnabled && config.rustApiKeyWritesEnabled ? rustReader : undefined,
+      accountWriter,
+      config.rustAuthApiKeyReadsEnabled ? rustReader?.listProfileApiKeys.bind(rustReader) : undefined),
     projects,
     projectAccess,
-    runs: new RunsService(testRunRepository, testResultRepository, projects, notificationsSvc),
+    runs: new RunsService(testRunRepository, testResultRepository, projects, notificationsSvc,
+      config.rustWritesEnabled ? async (run) => {
+        if (!config.rustRunsUrl || !config.rustRunsToken) throw new Error("Rust writer is not configured");
+        return new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken).createRun(run);
+      } : undefined,
+      config.rustWritesEnabled ? async (projectId, run) => {
+        if (!config.rustRunsUrl || !config.rustRunsToken) throw new Error("Rust writer is not configured");
+        await new RustRunsReaderClient(config.rustRunsUrl, config.rustRunsToken).finishRun(projectId, run);
+      } : undefined),
+    rustRuns: rustReader,
     dashboard: new DashboardService(new SettingsStore(settingsRepository), dataSource),
     testResultsQuery: new LegacyTestResultsQueryService(dataSource as any),
     testCaseIds,
@@ -2314,7 +2565,10 @@ export const requireProjectRole = async (
   requiredRoles: ProjectRole[] = ["viewer", "maintainer", "owner"],
 ): Promise<string> => {
   const resolvedProjectId = await services.projects.resolveProjectId(projectId);
-  const hasAccess = await services.projectAccess.hasProjectAccess(user.sub, resolvedProjectId, requiredRoles);
+  const rustAccess = services.config.rustProjectAccessReadsEnabled
+    ? await services.rustRuns?.checkProjectAccess?.(resolvedProjectId, Number.parseInt(user.sub, 10), requiredRoles)
+    : undefined;
+  const hasAccess = rustAccess ?? await services.projectAccess.hasProjectAccess(user.sub, resolvedProjectId, requiredRoles);
   if (!hasAccess) {
     throw new HttpError(403, "PROJECT_FORBIDDEN", "Project access denied");
   }

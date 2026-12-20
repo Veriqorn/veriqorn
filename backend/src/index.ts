@@ -1,6 +1,8 @@
 import { createApp } from "./app";
+import { bundledCapabilityGrants } from "./bundled-entitlements";
 import { createDataSource, loadConfig } from "./config";
 import { prepareDatabase } from "./database";
+import { resolveBundledEntitlements } from "./entitlements";
 import { initializeBackendExtensions, loadBackendExtensions, startBackendExtensions, stopBackendExtensions } from "./extensions";
 import { createServices } from "./services";
 
@@ -8,6 +10,10 @@ const config = loadConfig();
 
 const bootstrap = async () => {
   const extensions = await loadBackendExtensions(config);
+  const bundledEntitlements = resolveBundledEntitlements(
+    bundledCapabilityGrants,
+    extensions.map((extension) => extension.manifest.id),
+  );
   if (extensions.length > 0) {
     console.log(`[backend] loaded extensions: ${extensions.map((extension) => extension.manifest.id).join(", ")}`);
   }
@@ -15,7 +21,7 @@ const bootstrap = async () => {
   await dataSource.initialize();
   const databaseMode = await prepareDatabase(config, dataSource);
   console.log(`[backend] database mode: ${databaseMode}`);
-  const services = await createServices(config, dataSource);
+  const services = await createServices(config, dataSource, bundledEntitlements);
   const initializedExtensions = await initializeBackendExtensions(config, services, extensions);
   const app = createApp(config, services, initializedExtensions);
   await startBackendExtensions(initializedExtensions);
