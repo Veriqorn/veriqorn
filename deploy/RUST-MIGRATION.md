@@ -3,7 +3,8 @@
 Use `compose.rust-migration.yml` on an isolated installation with synthetic data.
 The overlay adds the Rust reader to the Bun backend's network namespace. Its
 internal port stays on loopback. The Bun backend continues to serve public API
-requests and handles read fallback. The overlay disables Rust writes.
+requests and handles read fallback. Every gate the overlay lists is off unless
+the environment turns it on, writes included.
 
 ## Build the candidate
 
@@ -32,12 +33,17 @@ Community backend, frontend, and database images for an offline test.
 3. Provision a separate read-only role on the disposable database. Set
    `RUST_READONLY_DATABASE_URL` to its PostgreSQL URL with host `postgres` and
    `sslmode=require`. Use independent credentials for the main backend.
-4. Set `RUST_RUNS_TOKEN` to a private random value of at least 32 bytes and
+4. A write gate also needs `RUST_WRITER_DATABASE_URL`, pointing at a second role
+   that may write only the tables under test. Grant that role `USAGE` on the
+   sequences behind the serial columns as well, `test_run_id_seq` and
+   `test_step_attachment_id_seq` among them: table privileges alone leave the
+   insert failing with `permission denied for sequence`.
+5. Set `RUST_RUNS_TOKEN` to a private random value of at least 32 bytes and
    `VERIQORN_RUST_MIGRATION_IMAGE` to the locally built candidate.
-5. Apply the overlay after `docker-compose.yml` and, if used,
+6. Apply the overlay after `docker-compose.yml` and, if used,
    `compose.enterprise.yml`. Check Rust startup and confirm that its PostgreSQL
    session is using TLS.
-6. Turn on the gates under test in the environment file, then recreate the
+7. Turn on the gates under test in the environment file, then recreate the
    backend. Applying the overlay alone changes no gate: every gate it lists
    defaults to off, which is also what the backend does with no variable set.
    Two of them, `RUST_AI_INDEX_CATALOG_PAIR_READ_ENABLED` and
@@ -79,3 +85,10 @@ probe and the snapshot query, and none at all while the gate is off.
 
 When measuring, wait for the reader itself after every restart, not only for the
 backend.
+
+Writes do not behave this way. A write gate that reaches a reader which cannot
+perform the write fails the request: an import answers `500` with
+`Rust run creation failed after dispatch` rather than quietly completing through
+Bun. Turning a write gate on with an under-privileged writing role therefore
+stops imports instead of degrading, which is the safer failure but is not a
+rollback. Put the gate back to off to recover.
