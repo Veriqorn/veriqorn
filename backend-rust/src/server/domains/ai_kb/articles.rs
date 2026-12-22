@@ -19,7 +19,6 @@ const PROMPT_SETTING: &str = "aiKbGenerationPrompt";
 const TUNING_SETTING: &str = "aiKbGenerationTuning";
 /// How many topic articles the model writes unless the tuning says otherwise.
 const ARTICLE_LIMIT: u64 = 50;
-const MAX_TOKENS: u32 = 1800;
 /// The width of `kb_article.title`.
 const MAX_TITLE: usize = 500;
 const SYSTEM: &str = "You generate concise stakeholder-facing product knowledge-base articles from indexed engineering evidence. Do not include reasoning. Respond only as JSON.";
@@ -715,11 +714,15 @@ async fn ask(
             content: format!("/no_think\n{prompt}"),
         },
     ];
-    let reply = llm::ask(state, config, &messages, MAX_TOKENS).await?;
+    let reply = llm::ask(state, config, &messages, llm::ANSWER_TOKENS).await?;
     let (title, markdown) = parse_reply(&reply.text);
     let markdown = sanitize(&markdown, paths);
     let markdown = without_title(&markdown);
-    let usable = is_usable(markdown);
+    // An article that stops in the middle is not usable either.
+    let usable = !reply.truncated && is_usable(markdown);
+    if reply.truncated {
+        article.metadata["llmWarning"] = "The reply of the model was cut off".into();
+    }
     if usable {
         article.content = markdown.to_owned();
         let title = title.replace('\0', "");

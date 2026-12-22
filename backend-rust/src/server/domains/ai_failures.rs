@@ -36,7 +36,6 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 const INSTRUCTION: &str = "You are a senior test reliability engineer analyzing automated test failures. Use the provided evidence first. Respond strictly as compact JSON with fields: summary (string), likelyRootCauses (string[3..5]), confidence (0..1).";
-const ANSWER_TOKENS: u32 = 600;
 /// The model that is named when no language model has answered.
 const NO_MODEL: &str = "deterministic-evidence-v1";
 const MAX_SUMMARY: usize = 8000;
@@ -265,15 +264,36 @@ async fn run(
     let mut model = NO_MODEL.to_owned();
     match ask(state, failure, &evidence).await {
         Ok(answer) => {
-            model = answer.model;
             let reply = Reading::parse(&answer.text);
-            if !reply.summary.is_empty() {
-                summary = reply.summary;
+            // A JSON document that ends early is no summary.
+            if reply.unfinished || answer.truncated && reply.plain && answer.text.contains('{') {
+                let why = if answer.truncated {
+                    " because it reached the output limit"
+                } else {
+                    ""
+                };
+                warnings.push(format!(
+                    "The LLM answer is incomplete{why}; deterministic evidence analysis returned instead."
+                ));
+            } else {
+                model = answer.model;
+                if !reply.summary.is_empty() {
+                    summary = reply.summary;
+                    if answer.truncated && reply.plain {
+                        summary.push_str(llm::CUT_OFF);
+                    }
+                }
+                if !reply.causes.is_empty() {
+                    causes = reply.causes;
+                }
+                confidence = reply.confidence.map_or(confidence, clamp);
+                if answer.truncated {
+                    warnings.push(
+                        "The LLM answer was cut off at its output limit; the analysis may be incomplete."
+                            .into(),
+                    );
+                }
             }
-            if !reply.causes.is_empty() {
-                causes = reply.causes;
-            }
-            confidence = reply.confidence.map_or(confidence, clamp);
         }
         Err(reason) => warnings.push(format!(
             "LLM call failed; deterministic evidence analysis returned instead. {reason}"
@@ -580,7 +600,7 @@ async fn ask(
             content: prompt,
         },
     ];
-    llm::ask(state, &config, &messages, ANSWER_TOKENS)
+    llm::ask(state, &config, &messages, llm::ANSWER_TOKENS)
         .await
         .map_err(|error| error.to_string())
 }
@@ -591,6 +611,10 @@ struct Reading {
     summary: String,
     causes: Vec<String>,
     confidence: Option<f64>,
+    /// There is no JSON object in the answer.
+    plain: bool,
+    /// It has the start of one, which does not end.
+    unfinished: bool,
 }
 
 impl Reading {
@@ -602,8 +626,12 @@ impl Reading {
         let object = object.and_then(|(start, end)| content.get(start..=end));
         let object: Option<Value> = object.and_then(|json| serde_json::from_str(json).ok());
         let Some(object) = object.filter(Value::is_object) else {
+            let fields = ["\"summary\"", "\"likelyRootCauses\""];
             return Self {
                 summary: prefix(content.trim(), 280).to_owned(),
+                plain: true,
+                unfinished: content.contains('{')
+                    && fields.iter().any(|field| content.contains(field)),
                 ..Self::default()
             };
         };
@@ -620,6 +648,8 @@ impl Reading {
                 .take(MAX_CAUSES)
                 .collect(),
             confidence: object["confidence"].as_f64(),
+            plain: false,
+            unfinished: false,
         }
     }
 }
@@ -643,6 +673,65 @@ mod tests {
         let plain = Reading::parse(&"text ".repeat(100));
         assert_eq!((plain.summary.len(), plain.causes.len()), (280, 0));
         assert_eq!(Reading::parse("}{").summary, "}{");
+    }
+
+    #[test]
+    fn a_json_answer_that_ends_early_is_recognised() {
+        for cut in [
+            r#"{"summary":"The ca"#,
+            "```json\n{\"summary\": \"S\", \"likelyRootCauses\": [{\"a\": 1}",
+        ] {
+            assert!(Reading::parse(cut).unfinished, "{cut}");
+        }
+        for whole in ["The {cart} is empty", r#"{"summary":"S"}"#] {
+            assert!(!Reading::parse(whole).unfinished, "{whole}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL, see server/testing.rs"]
+    async fn a_cut_off_or_reasoned_answer_is_told_apart() {
+        let replies = [
+            (
+                "<think>Maybe {this}?</think>\n{\"summary\":\"Empty cart\",\"confidence\":1}",
+                "stop",
+            ),
+            ("{\"summary\":\"Empty ca", "length"),
+            ("{\"summary\":\"Empty ca", "stop"),
+            ("The cart is emp", "length"),
+        ];
+        let turn = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let model = Stub::start(move |_| {
+            let at = turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (content, reason) = replies[at];
+            let choice = json!({"message": {"content": content}, "finish_reason": reason});
+            (200, json!({"model": "m", "choices": [choice]}).to_string())
+        })
+        .await;
+        let sources = Directory::new();
+        let ai = AiServer::start(&[&model], &[&sources]).await;
+        shop(&ai, &sources).await;
+        let connection = json!({"provider": "custom", "model": "m", "baseUrl": model.origin});
+        ai.save("aiLlmConnection", connection).await;
+
+        let analysis = ai.post(ANALYZE, body()).await;
+        assert_eq!(analysis["summary"], "Empty cart");
+        assert_eq!(analysis["warnings"], json!([]));
+        for why in [" because it reached the output limit", ""] {
+            let analysis = ai.post(ANALYZE, body()).await;
+            assert!(!analysis.to_string().contains("Empty ca"), "{analysis}");
+            assert_eq!(analysis["model"], NO_MODEL);
+            let warning = format!(
+                "The LLM answer is incomplete{why}; deterministic evidence analysis returned instead."
+            );
+            assert_eq!(analysis["warnings"], json!([warning]));
+        }
+        let analysis = ai.post(ANALYZE, body()).await;
+        let summary = format!("The cart is emp{}", llm::CUT_OFF);
+        assert_eq!(analysis["summary"], summary);
+        assert_eq!(analysis["warnings"].as_array().unwrap().len(), 1);
+        let path = format!("/api/v1/ai/failure-analyses/by-result/{RESULT}");
+        assert_eq!(ai.get(&path).await["summary"], summary);
     }
 
     #[test]

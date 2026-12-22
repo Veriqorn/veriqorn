@@ -83,7 +83,10 @@ fn lasting(parameters: Option<&Value>) -> String {
             Value::String(text) => text.clone(),
             other => other.to_string(),
         };
-        let value = if is_new_each_time(name) {
+        // What is new each time is counted, measured or random, so it has a
+        // digit. `morning` and `evening` are cases of a test.
+        let new = is_new_each_time(name) && value.contains(|c: char| c.is_ascii_digit());
+        let value = if new {
             NEW.to_owned()
         } else {
             without_new(name, &value)
@@ -114,7 +117,7 @@ fn lasting(parameters: Option<&Value>) -> String {
 /// Stands for a value that is new each time.
 const NEW: &str = "\0";
 
-/// The last word of a name whose value is new each time.
+/// The last word of a name whose value is new each time, when it is a number.
 const NEW_WORDS: &[&str] = &[
     "attempt",
     "datetime",
@@ -395,6 +398,8 @@ mod tests {
                 "b1767323045678@example.test",
             ),
             ("phone", "4915100000001", "4915100000002"),
+            ("time", "morning", "evening"),
+            ("Retry", "enabled", "disabled"),
             ("userId", "1", "2"),
             ("timeZone", "UTC", "CET"),
             (

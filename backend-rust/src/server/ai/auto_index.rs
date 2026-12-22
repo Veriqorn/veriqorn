@@ -215,18 +215,24 @@ async fn look(state: &ServerState, config: &Config, now: Instant) -> Result<bool
     let (mut watched, errors) = scan(state).await?;
     let old = runtime.status().watched.clone();
     let mut changed = watched.clone();
-    changed.retain(|id, new| old.get(id).is_some_and(|old| old != new));
+    // Also what this server sees for the first time: it can have changed while no
+    // server was looking. The index tells whether it has.
+    changed.retain(|id, new| old.get(id) != Some(new));
     let mut pause = Duration::from_secs(u64::from(config.watch_minutes) * 60);
     let mut added = None;
     if !changed.is_empty() {
         let project = super::active_project(state, None).await?;
-        match jobs::enqueue_change(state, project, &changed).await? {
+        match jobs::enqueue_change(state, project, &changed, &old).await? {
             Change::Job(job) => added = Some(job),
             Change::Indexed => {}
             Change::Later => {
                 // The next look finds the same change.
-                let ids = changed.keys();
-                watched.extend(ids.map(|id| (id.clone(), old[id].clone())));
+                for id in changed.keys() {
+                    match old.get(id) {
+                        Some(old) => watched.insert(id.clone(), old.clone()),
+                        None => watched.remove(id),
+                    };
+                }
                 pause = pause.min(TICK);
             }
         }

@@ -42,7 +42,7 @@ const EXCLUDED: &[&str] = &[
 ];
 const MAX_FILES: usize = 50_000;
 /// Changes when the same files give another index.
-const INDEX_VERSION: &str = "2";
+const INDEX_VERSION: &str = "3";
 
 /// Which files of a repository are indexed.
 #[derive(Clone, Default)]
@@ -94,9 +94,14 @@ impl Filter {
 }
 
 impl Selection {
-    /// The text of a file, or `None` when the file is empty, large or binary.
+    /// The text of a file, or `None` when the file is empty, large or binary, or
+    /// holds secrets.
     pub fn add(&mut self, data: &[u8]) -> Result<Option<String>, String> {
         if data.is_empty() || data.len() >= Filter::MAX_FILE_BYTES || data.contains(&0) {
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(data);
+        if ignored::holds_secret(&text) {
             return Ok(None);
         }
         self.files += 1;
@@ -107,7 +112,7 @@ impl Selection {
                 MAX_SOURCE_BYTES / 1024 / 1024
             ));
         }
-        Ok(Some(String::from_utf8_lossy(data).into_owned()))
+        Ok(Some(text.into_owned()))
     }
 }
 
@@ -147,7 +152,8 @@ const BUILT_IN: &[(&str, &str)] = &[
 ///
 /// Bun reads only the setting of the project once it exists, and creates it by
 /// itself from the one that the settings page writes. So a later change on the
-/// page has no effect there. Here the setting that was changed last counts.
+/// page has no effect there. Here the setting that was changed last counts, see
+/// [`choose`].
 pub async fn configured(state: &ServerState, project: &str) -> Result<Vec<Repository>, HttpError> {
     let sealer = Sealer::new(state);
     named(state, project, |raw| sealer.reveal(REPOSITORIES, raw)).await
@@ -175,7 +181,7 @@ async fn named(
             &[&keys],
         )
         .await?;
-    let mut built_in = Vec::new();
+    let mut lists = Vec::new();
     for row in rows {
         let entries = entries(row.get(0))?;
         let mut seen = HashSet::new();
@@ -184,18 +190,46 @@ async fn named(
             .filter_map(Repository::parse)
             .filter(|repository| seen.insert(repository.id.clone()))
             .collect();
-        // Bun stores a list of its own when it finds nothing better.
-        if !repositories.is_empty() && !repositories.iter().all(Repository::is_built_in) {
-            return Ok(repositories);
+        lists.push(repositories);
+    }
+    let roots = &state.config.ai.repository_roots;
+    let is_there = |repository: &Repository| match &repository.source {
+        Source::Local(path) => resolve_local(roots, path).is_some(),
+        Source::Remote { .. } => true,
+    };
+    Ok(choose(lists, project == DEFAULT_PROJECT_ID, is_there))
+}
+
+/// Picks one of the lists of the settings, which come newest first.
+///
+/// Bun stores a list of the sources of the platform when it finds nothing better,
+/// so an older list of somebody counts before that one. Only the system project
+/// may mean those sources. For it, Bun also wrote and read such a list after the
+/// directories of the older one had gone: then the older one counts only if all of
+/// its local directories are still there, or none of the newer one is.
+fn choose(
+    lists: Vec<Vec<Repository>>,
+    system: bool,
+    is_there: impl Fn(&Repository) -> bool,
+) -> Vec<Repository> {
+    let mut built_in: Vec<Repository> = Vec::new();
+    for repositories in lists {
+        if repositories.is_empty() {
+            continue;
         }
-        if built_in.is_empty() {
-            built_in = repositories;
+        if repositories.iter().all(Repository::is_built_in) {
+            if built_in.is_empty() {
+                built_in = repositories;
+            }
+            continue;
+        }
+        let replaced =
+            system && built_in.iter().any(&is_there) && !repositories.iter().all(&is_there);
+        if !replaced {
+            return repositories;
         }
     }
-    // Bun gave a project without repositories the sources of the platform
-    // itself. Only the system project may mean those.
-    let may_be = project == DEFAULT_PROJECT_ID;
-    Ok(if may_be { built_in } else { Vec::new() })
+    if system { built_in } else { Vec::new() }
 }
 
 fn is_address(text: &str) -> bool {
@@ -475,7 +509,9 @@ impl Local {
             .filter_map(|root| root.canonicalize().ok())
             .collect();
         let may_read = |path: &Path| roots.iter().any(|root| path.starts_with(root));
-        let ignored = Ignored::above(&root, may_read)?.enter(&root, "")?;
+        let ignored = Ignored::above(&root, may_read)?
+            .enter(&root, "")?
+            .ok_or("the directory cannot be read")?;
         Ok(Self {
             root,
             filter: filter.clone(),
@@ -502,9 +538,15 @@ impl Local {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let path = format!("{prefix}{name}");
                 if kind.is_dir() && self.filter.enters(&name) && !ignored.ignores(&path, true) {
+                    // Nothing is read from a directory that cannot be listed, such
+                    // as the data of a database, so its rules do not matter.
+                    if fs::read_dir(entry.path()).is_err() {
+                        continue;
+                    }
                     let path = path + "/";
-                    let inner = ignored.enter(&entry.path(), &path)?;
-                    directories.push((path, entry.path(), inner));
+                    if let Some(inner) = ignored.enter(&entry.path(), &path)? {
+                        directories.push((path, entry.path(), inner));
+                    }
                 } else if kind.is_file()
                     && self.filter.takes(&prefix, &name)
                     && !ignored.ignores(&path, false)
@@ -580,7 +622,7 @@ impl Local {
             if !last {
                 prefix.push('/');
                 if !self.ignored.contains_key(&prefix) {
-                    let inner = ignored.enter(&file, &prefix).ok()?;
+                    let inner = ignored.enter(&file, &prefix).ok()??;
                     self.ignored.insert(prefix.clone(), inner);
                 }
             }
@@ -600,8 +642,11 @@ impl Local {
         let mut data = Vec::new();
         let opened = fs::File::open(self.find(path)?).ok()?;
         opened.take(limit as u64).read_to_end(&mut data).ok()?;
-        let text = !data.is_empty() && data.len() < limit && !data.contains(&0);
-        text.then(|| String::from_utf8_lossy(&data).into_owned())
+        if data.is_empty() || data.len() >= limit || data.contains(&0) {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&data).into_owned();
+        (!ignored::holds_secret(&text)).then_some(text)
     }
 }
 
@@ -658,6 +703,138 @@ mod tests {
         assert!(resolve(&root) && resolve(&format!("{root}/src")));
         assert!(!resolve(&format!("{root}/..")) && !resolve(&format!("{root}/src/a.rs")));
         assert!(!resolve(&format!("{root}/up")) && !resolve("") && !resolve("https://a.test/b"));
+    }
+
+    /// A linked worktree and a submodule have a file in place of the directory
+    /// `.git`.
+    #[test]
+    fn a_worktree_is_read() {
+        let directory = Directory::new();
+        directory.write(".git", "gitdir: ../elsewhere/.git/worktrees/w\n");
+        directory.write("src/a.rs", "fn a() {}");
+        let roots = [directory.path().to_owned()];
+        let path = directory.path().to_str().unwrap();
+        let mut local = Local::open(&roots, path, &Filter::default()).unwrap();
+        assert_eq!(local.files().unwrap().len(), 1);
+        assert_eq!(local.read("src/a.rs").as_deref(), Some("fn a() {}"));
+    }
+
+    /// Needs a user who is not root: root reads every directory.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_read_is_left_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = Directory::new();
+        for path in ["a.rs", "closed/b.rs", "unlisted/c.rs", "unsearchable/d.rs"] {
+            directory.write(path, "fn a() {}");
+        }
+        let set = |path: &str, mode: u32| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(directory.path().join(path), mode).unwrap();
+        };
+        let closed = [
+            ("closed", 0o000),
+            ("unlisted", 0o100),
+            ("unsearchable", 0o600),
+        ];
+        closed.iter().for_each(|(path, mode)| set(path, *mode));
+        if fs::read_dir(directory.path().join("closed")).is_ok() {
+            eprintln!("Not checked: this user reads every directory");
+            return;
+        }
+        let roots = [directory.path().to_owned()];
+        let path = directory.path().to_str().unwrap();
+        let opened = Local::open(&roots, path, &Filter::default());
+        let found = opened.map(|mut local| {
+            let again = local.read("unsearchable/d.rs");
+            (local.files(), again)
+        });
+        closed.iter().for_each(|(path, _)| set(path, 0o700));
+        let (files, again) = found.unwrap();
+        assert_eq!(
+            files.unwrap(),
+            [("a.rs".to_owned(), "fn a() {}".to_owned())]
+        );
+        assert_eq!(again, None);
+
+        // An ignore file that is there and cannot be read still stops all.
+        directory.write("closed/.gitignore", "b.rs\n");
+        set("closed/.gitignore", 0o000);
+        let local = Local::open(&roots, path, &Filter::default()).unwrap();
+        let reason = local.files().unwrap_err();
+        assert!(reason.contains("closed/.gitignore"), "{reason}");
+    }
+
+    #[test]
+    fn a_file_that_holds_a_secret_is_not_taken() {
+        let directory = Directory::new();
+        let line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
+        let key = format!(concat!("-----BEGIN ", "PRIVATE KEY-----\n{}\n"), line);
+        directory.write(
+            "deploy/account.json",
+            json!({"private_key": key}).to_string(),
+        );
+        directory.write("src/a.rs", "fn a() {}");
+        let roots = [directory.path().to_owned()];
+        let path = directory.path().to_str().unwrap();
+        let mut local = Local::open(&roots, path, &Filter::default()).unwrap();
+        assert_eq!(local.files().unwrap().len(), 1);
+        assert_eq!(local.read("deploy/account.json"), None);
+        // A file that gets a secret after it was indexed.
+        directory.write("src/a.rs", format!("const KEY: &str = \"{key}\";"));
+        assert_eq!(local.read("src/a.rs"), None);
+    }
+
+    #[test]
+    fn a_newer_built_in_list_replaces_one_whose_directories_have_gone() {
+        let list = |entries: &[(&str, &str)]| -> Vec<Repository> {
+            let parse = |(id, path): &(&str, &str)| parse(json!({"id": id, "localPath": path}));
+            entries.iter().map(|entry| parse(entry).unwrap()).collect()
+        };
+        let built_in = || list(&[("backend-src", "backend/src"), ("test-suite", "test")]);
+        let old = || list(&[("old-backend", "gone/src"), ("test-suite", "test")]);
+        let custom = || list(&[("app", "app/src"), ("test-suite", "test")]);
+        let remote = || {
+            let entry = json!({"id": "web", "url": "https://git.example.test/web"});
+            vec![parse(entry).unwrap()]
+        };
+        let chosen = |lists: Vec<Vec<Repository>>, system: bool, there: &[&str]| {
+            let is_there = |repository: &Repository| match &repository.source {
+                Source::Local(path) => there.contains(&path.as_str()),
+                Source::Remote { .. } => true,
+            };
+            let chosen = choose(lists, system, is_there);
+            let ids: Vec<_> = chosen.into_iter().map(|repository| repository.id).collect();
+            ids.join(" ")
+        };
+        let all = ["backend/src", "test", "app/src"];
+        let platform = "backend-src test-suite";
+        // What Bun wrote once the directories of the older list were gone.
+        assert_eq!(chosen(vec![built_in(), old()], true, &all), platform);
+        // A list that somebody saved and that Bun did not have to replace.
+        assert_eq!(
+            chosen(vec![built_in(), custom()], true, &all),
+            "app test-suite"
+        );
+        assert_eq!(chosen(vec![built_in(), remote()], true, &all), "web");
+        assert_eq!(chosen(vec![built_in(), old(), remote()], true, &all), "web");
+        // The newest list counts when somebody made it, whatever is there.
+        assert_eq!(
+            chosen(vec![old(), built_in()], true, &all),
+            "old-backend test-suite"
+        );
+        // Without the sources of the platform the older list is all that there is.
+        assert_eq!(
+            chosen(vec![built_in(), old()], true, &[]),
+            "old-backend test-suite"
+        );
+        // Another project never means the sources of the platform.
+        assert_eq!(
+            chosen(vec![built_in(), old()], false, &all),
+            "old-backend test-suite"
+        );
+        assert_eq!(chosen(vec![built_in()], false, &all), "");
+        assert_eq!(chosen(vec![built_in()], true, &[]), platform);
     }
 
     #[test]

@@ -243,7 +243,15 @@ user starts a new conversation. Of a longer one that Bun left, a client gets the
 newest messages within these limits. The list shows the 1000 conversations that
 changed last, the thread of a failed result its 500 newest messages.
 
-Streams and MCP sessions live in the memory of one process. Behind a load
+An answer of the model may take 16 384 tokens, and a model that reasons spends
+them on its reasoning too. A model that refuses this limit is asked again with half
+of it, down to 512. An answer that still reaches the limit ends with `[The answer
+was cut off: the model reached its output limit.]`, in a stream and as it is
+saved. A failure analysis says it in its warnings, and takes nothing from a JSON
+reply that ends early. Reasoning in `<think>` tags in front of an answer is removed.
+
+A stream that has nothing to say sends a comment, `: keep-alive`, every 10
+seconds. Streams and MCP sessions live in the memory of one process. Behind a load
 balancer, send `/api/v1/mcp` of one client to one instance. A reverse proxy must
 not buffer `text/event-stream` responses.
 
@@ -273,6 +281,14 @@ retrieval routes. It takes over what the repository search of the Bun extension
 `VERIQORN_AI_SEARCH_ENGINE=legacy` only ranks the chunks of the index. It leaves
 out the same files.
 
+The setting of a project that was changed last names its repositories. Bun saved a
+list of its own sources when it found nothing else, so an older list counts before
+such a one. For the system project it counts only if all of its local directories
+are still there, or none of those in the newer list is.
+
+A relative path of a repository is resolved against the working directory, which
+is `/app` in the image.
+
 A local repository whose directory a server cannot read gives nothing there. Its
 index stays. So mount the directories of `LOCAL_REPOSITORY_ROOTS` on every server
 that shares the database.
@@ -285,18 +301,27 @@ that shares the database.
   in those above it up to the root of the Git repository count, and
   `.git/info/exclude`. Without a `.git` directory it is up to the directory in
   `LOCAL_REPOSITORY_ROOTS`. Unlike in Git the rules also count for a file that was
-  committed all the same. The global rules of a user do not count. When a
-  `.gitignore` cannot be read or is larger than 1 MiB, the repository is not
-  indexed;
+  committed all the same. The global rules of a user do not count. In a linked
+  worktree and in a submodule, where `.git` is a file, `info/exclude` is read from
+  the directory of Git that it names, when that is there. When such a file cannot
+  be read or is larger than 1 MiB, the repository is not indexed. A directory that
+  the server may not list or search, such as the data of a database, is left out
+  with everything in it;
 - files that hold secrets by their name, also in a remote repository: `.env` and
   `.env.*`, also `.env.example`; keys and stores such as `*.pem`, `*.key`, `*.p12`
   and `*.jks`; `*.tfvars` and `*.tfstate`; files with values such as JSON, YAML,
   `.properties` and `.txt` that have `secret` or `credentials` as a word in their
-  name or are in a directory `secrets`; and everything in `.ssh`, `.aws`, `.kube`,
-  `.docker`, `.auth` and the like. Code such as `secrets.ts` is indexed.
+  name or are in a directory `secrets`; JSON keys of a service such as
+  `gcp-key.json`; `auth.json`, but not in a directory of translations such as
+  `locales`; and everything in `.ssh`, `.aws`, `.kube`, `.docker`, `.auth` and the
+  like. Code such as `secrets.ts` is indexed;
+- files that show a secret in their text, whatever their name is: a private key in
+  PEM form, an access token of GitHub, GitLab, Slack, Anthropic or OpenAI
+  (`sk-proj-`), the id of an AWS access key, and the stored state of a browser with
+  cookies. Placeholders and the key of the AWS documentation do not count.
 
-This does not look into the files. A password in `config/local.yml` is indexed when
-`.gitignore` does not name the file: exclude it in the settings. An index from
+This finds only secrets of these forms. A password in `config/local.yml` is indexed
+when `.gitignore` does not name the file: exclude it in the settings. An index from
 before gives none of these files any more, and the next index job removes them.
 
 ## Index jobs
@@ -314,7 +339,9 @@ first, so several servers start one job at each interval of the poller, and one
 for a change of a local directory. A change during a job may be missing in its
 index. So the server looks again when the job has ended, and starts another one if
 the index does not have the change. A webhook and a request during a job always
-add one that runs after it.
+add one that runs after it. A server that starts, or that gets a new
+configuration, also compares the local directories with the index, so a change
+that was made while no server was looking is not lost without polling.
 
 The status of automatic indexing, such as the time of the next poll, is that of
 the process that answers.
@@ -426,7 +453,9 @@ Let the script start the test runner itself (`"e2e": "playwright test"`), or use
 newer Bun on the runner.
 
 In a pattern for Playwright, quotes, backticks, `$`, `;`, `&`, `|`, `<`, `>` and
-control characters are written as `\x22` and the like, and a leading `-` as `[-]`.
+control characters are written as `\x22` and the like, a leading `-` as `[-]`, and
+the leading `/` of a name such as `/login/`, which Playwright would read as a
+regular expression of its own, as `[/]`.
 Several tests are joined as `(?:a|b)`. npm 7 and 8 let a second shell read the
 arguments of `npx` and of a script, and so does an old Bun behind a script. It would
 run what is in backticks or after a `;`. The names of JUnit and TestNG have no such
@@ -615,7 +644,8 @@ over, the run does not become `failed` at all.
   again more or less often;
 - a parameter does not count when it is new each time: the report marks it as
   `excluded`, its value looks like a time, a UUID, a long hexadecimal number or the
-  port of a local server, or its name says so, such as `seed`, `port` or `runId`;
+  port of a local server, or its name says so, such as `seed`, `port` or `runId`,
+  and its value has a digit: `time` with `morning` and `evening` counts;
 - all other parameters count. The tests of another browser are other tests;
 - a replacement may have more tests than the interrupted one, but none may be
   missing. An addition must have exactly the same tests.

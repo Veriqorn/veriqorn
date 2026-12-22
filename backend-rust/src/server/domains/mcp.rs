@@ -518,7 +518,7 @@ async fn ask_about_code(
     let config = llm::load_config(state)
         .await?
         .ok_or_else(|| fault(INTERNAL_ERROR, "LLM is not configured"))?;
-    Ok(llm::complete(state, &config, &messages, 2048).await?)
+    Ok(llm::complete(state, &config, &messages, llm::ANSWER_TOKENS).await?)
 }
 
 async fn get_file_context(

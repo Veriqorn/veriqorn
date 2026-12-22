@@ -12,7 +12,7 @@ use super::{
 };
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use serde_json::{Map, Value, json};
-use std::{collections::VecDeque, fmt, time::Duration};
+use std::{collections::VecDeque, fmt, mem, time::Duration};
 use tokio::time::Instant;
 use url::Url;
 
@@ -22,7 +22,7 @@ const OLLAMA_ENDPOINT: &str = "http://localhost:11434";
 const LM_STUDIO_ENDPOINT: &str = "http://host.docker.internal:1234";
 
 /// A local model can take minutes before it answers.
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(600);
 /// An administrator waits for the result of a test.
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest silence inside a stream.
@@ -35,6 +35,15 @@ const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 /// Enough for a model that thinks before it says `pong`.
 const TEST_TOKENS: u32 = 600;
+/// The output limit of an answer. A model that reasons spends it on its reasoning
+/// too, and a model stops by itself when it has said all.
+pub const ANSWER_TOKENS: u32 = 16_384;
+/// The smallest limit that a model that refuses a larger one is asked with.
+const MIN_TOKENS: u64 = 512;
+/// Ends an answer that the model could not finish within its limit.
+pub const CUT_OFF: &str = "\n\n[The answer was cut off: the model reached its output limit.]";
+const THINK: &str = "<think>";
+const THOUGHT: &str = "</think>";
 
 /// Why a call failed. The message is safe for every user: it never repeats what
 /// the provider sent, which can quote the key.
@@ -90,6 +99,8 @@ pub struct Answer {
     pub text: String,
     /// The exact name that the provider reports.
     pub model: String,
+    /// The model has reached its output limit, so the text ends early.
+    pub truncated: bool,
 }
 
 /// The configured connection, or `None` when there is none.
@@ -241,7 +252,7 @@ impl LlmConfig {
 
     /// Sends the request and returns when the provider starts to answer. When
     /// the provider refuses a parameter that the model does not take, the
-    /// request is repeated without it.
+    /// request is repeated without it, or with a smaller output limit.
     async fn request(
         &self,
         state: &ServerState,
@@ -313,6 +324,7 @@ impl LlmConfig {
             let text = choice["message"]["content"].as_str().unwrap_or_default();
             (text.to_owned(), &choice["finish_reason"])
         };
+        let text = without_thoughts(&text);
         if text.trim().is_empty() {
             return Err(no_answer(finish_reason.as_str()));
         }
@@ -320,6 +332,7 @@ impl LlmConfig {
         Ok(Answer {
             text,
             model: model.unwrap_or(&self.model).to_owned(),
+            truncated: is_cut_off(finish_reason.as_str()),
         })
     }
 }
@@ -336,8 +349,9 @@ fn is_loopback(endpoint: &str) -> bool {
     })
 }
 
-/// Newer models refuse `max_tokens` or `temperature`. Changes the body and
-/// returns whether another try makes sense.
+/// Newer models refuse `max_tokens` or `temperature`, and others a limit above
+/// what they can give out. Changes the body and returns whether another try makes
+/// sense.
 fn adapt(body: &mut Value, refusal: &str) -> bool {
     let Some(body) = body.as_object_mut() else {
         return false;
@@ -348,7 +362,111 @@ fn adapt(body: &mut Value, refusal: &str) -> bool {
         body.insert("max_completion_tokens".into(), limit);
         return true;
     }
-    refusal.contains("temperature") && body.remove("temperature").is_some()
+    if refusal.contains("temperature") && body.remove("temperature").is_some() {
+        return true;
+    }
+    shrink(body, &refusal.to_lowercase())
+}
+
+/// Halves the output limit when the refusal says that it is too large.
+fn shrink(body: &mut Map<String, Value>, refusal: &str) -> bool {
+    let says = |words: &[&str]| words.iter().any(|word| refusal.contains(word));
+    let too_large = says(&["too large", "maximum", "at most", "exceed", "context"]);
+    let of_the_limit = says(&[
+        "max_tokens",
+        "max_completion_tokens",
+        "context length",
+        "context window",
+    ]);
+    if !(too_large && of_the_limit) {
+        return false;
+    }
+    for name in ["max_tokens", "max_completion_tokens"] {
+        if let Some(limit) = body.get_mut(name)
+            && let Some(tokens) = limit.as_u64()
+            && tokens > MIN_TOKENS
+        {
+            *limit = (tokens / 2).max(MIN_TOKENS).into();
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the reason says that the model has not finished its answer.
+fn is_cut_off(finish_reason: Option<&str>) -> bool {
+    matches!(
+        finish_reason,
+        Some("length" | "max_tokens" | "model_context_window_exceeded")
+    )
+}
+
+/// Takes out the reasoning that some models put in front of their answer, in
+/// `<think>` tags, also when it arrives in pieces. Tags further down are a part of
+/// the answer.
+#[derive(Default)]
+struct Thoughts {
+    /// What can still turn out to be a tag or a part of the reasoning.
+    held: String,
+    inside: bool,
+    removed: bool,
+    answering: bool,
+}
+
+impl Thoughts {
+    /// The part of the answer that this piece brings, which can be empty.
+    fn push(&mut self, piece: &str) -> String {
+        if self.answering {
+            return piece.to_owned();
+        }
+        self.held.push_str(piece);
+        loop {
+            if self.inside {
+                let Some(end) = self.held.find(THOUGHT) else {
+                    // Only the start of the closing tag is still of use.
+                    let mut from = self.held.len().saturating_sub(THOUGHT.len() - 1);
+                    while !self.held.is_char_boundary(from) {
+                        from += 1;
+                    }
+                    self.held.drain(..from);
+                    return String::new();
+                };
+                self.held.drain(..end + THOUGHT.len());
+                self.inside = false;
+                self.removed = true;
+            }
+            let start = self.held.trim_start();
+            if let Some(rest) = start.strip_prefix(THINK) {
+                self.held = rest.to_owned();
+                self.inside = true;
+            } else if THINK.starts_with(start) {
+                return String::new();
+            } else {
+                self.answering = true;
+                return self.rest();
+            }
+        }
+    }
+
+    /// What is still held back when the model has ended.
+    fn rest(&mut self) -> String {
+        if self.inside {
+            return String::new();
+        }
+        let held = mem::take(&mut self.held);
+        if self.removed {
+            held.trim_start().to_owned()
+        } else {
+            held
+        }
+    }
+}
+
+fn without_thoughts(text: &str) -> String {
+    let mut thoughts = Thoughts::default();
+    let mut answer = thoughts.push(text);
+    answer.push_str(&thoughts.rest());
+    answer
 }
 
 /// The whole answer at once.
@@ -363,7 +481,8 @@ pub async fn ask(
     config.read_answer(response, RESPONSE_TIMEOUT).await
 }
 
-/// [`ask`] for a caller that needs only the text.
+/// [`ask`] for a caller that needs only the text. An answer that the model could
+/// not finish says so at its end.
 pub async fn complete(
     state: &ServerState,
     config: &LlmConfig,
@@ -371,7 +490,11 @@ pub async fn complete(
     max_tokens: u32,
 ) -> Result<String, LlmError> {
     let answer = ask(state, config, messages, max_tokens).await?;
-    Ok(answer.text)
+    let mut text = answer.text;
+    if answer.truncated {
+        text.push_str(CUT_OFF);
+    }
+    Ok(text)
 }
 
 /// What `POST /api/v1/ai/llm/test-connections` returns. Only for administrators:
@@ -417,8 +540,11 @@ pub async fn test(state: &ServerState, config: Option<&LlmConfig>) -> Value {
 /// An answer that arrives in pieces. Dropping it closes the connection.
 pub struct AnswerStream {
     source: Source,
+    thoughts: Thoughts,
     visible: bool,
     size: usize,
+    /// [`CUT_OFF`] was passed on.
+    marked: bool,
 }
 
 enum Source {
@@ -429,7 +555,10 @@ enum Source {
         deadline: Instant,
     },
     /// The provider ignored `stream` and sent everything at once.
-    Whole(Option<String>),
+    Whole {
+        text: Option<String>,
+        truncated: bool,
+    },
 }
 
 pub async fn stream(
@@ -454,38 +583,69 @@ pub async fn stream(
         }
     } else {
         let answer = config.read_answer(response, RESPONSE_TIMEOUT).await?;
-        Source::Whole(Some(answer.text))
+        Source::Whole {
+            text: Some(answer.text),
+            truncated: answer.truncated,
+        }
     };
     Ok(AnswerStream {
         source,
+        thoughts: Thoughts::default(),
         visible: false,
         size: 0,
+        marked: false,
     })
 }
 
 impl AnswerStream {
-    /// The next piece, or `None` after the last one.
+    /// The next piece, or `None` after the last one. The last piece of an answer
+    /// that the model could not finish is [`CUT_OFF`].
     pub async fn next(&mut self) -> Result<Option<String>, LlmError> {
-        let piece = self.source.next().await?;
-        match &piece {
-            Some(piece) => {
-                self.visible |= !piece.trim().is_empty();
-                self.size += piece.len();
-                if self.size > MAX_ANSWER_BYTES {
-                    return Err(failed("LLM answer is too long"));
+        loop {
+            let piece = match self.source.next().await? {
+                Some(piece) => {
+                    self.size += piece.len();
+                    if self.size > MAX_ANSWER_BYTES {
+                        return Err(failed("LLM answer is too long"));
+                    }
+                    self.thoughts.push(&piece)
                 }
+                None => {
+                    let rest = self.thoughts.rest();
+                    if rest.is_empty() {
+                        break;
+                    }
+                    rest
+                }
+            };
+            if !piece.is_empty() {
+                self.visible |= !piece.trim().is_empty();
+                return Ok(Some(piece));
             }
-            None if !self.visible => return Err(no_answer(None)),
-            None => {}
         }
-        Ok(piece)
+        let finish_reason = self.source.finish_reason();
+        if !self.visible {
+            return Err(no_answer(finish_reason));
+        }
+        if !self.marked && is_cut_off(finish_reason) {
+            self.marked = true;
+            return Ok(Some(CUT_OFF.into()));
+        }
+        Ok(None)
     }
 }
 
 impl Source {
+    fn finish_reason(&self) -> Option<&str> {
+        match self {
+            Self::Whole { truncated, .. } => truncated.then_some("length"),
+            Self::Events { lines, .. } => lines.finish_reason.as_deref(),
+        }
+    }
+
     async fn next(&mut self) -> Result<Option<String>, LlmError> {
         match self {
-            Self::Whole(text) => Ok(text.take()),
+            Self::Whole { text, .. } => Ok(text.take()),
             Self::Events {
                 response,
                 lines,
@@ -514,6 +674,7 @@ struct Lines {
     anthropic: bool,
     line: Vec<u8>,
     pieces: VecDeque<String>,
+    finish_reason: Option<String>,
 }
 
 enum Line {
@@ -528,6 +689,7 @@ impl Lines {
             anthropic,
             line: Vec::new(),
             pieces: VecDeque::new(),
+            finish_reason: None,
         }
     }
 
@@ -537,7 +699,7 @@ impl Lines {
         while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
             self.line.extend_from_slice(&rest[..end]);
             rest = &rest[end + 1..];
-            let line = read_line(&self.line, self.anthropic)?;
+            let line = read_line(&self.line, self.anthropic, &mut self.finish_reason)?;
             self.line.clear();
             match line {
                 Line::Piece(piece) => self.pieces.push_back(piece),
@@ -553,7 +715,11 @@ impl Lines {
     }
 }
 
-fn read_line(line: &[u8], anthropic: bool) -> Result<Line, LlmError> {
+fn read_line(
+    line: &[u8],
+    anthropic: bool,
+    finish_reason: &mut Option<String>,
+) -> Result<Line, LlmError> {
     let line = String::from_utf8_lossy(line);
     let Some(data) = line.trim().strip_prefix("data:") else {
         return Ok(Line::Other);
@@ -567,6 +733,15 @@ fn read_line(line: &[u8], anthropic: bool) -> Result<Line, LlmError> {
     };
     if value["type"] == "error" || value.get("error").is_some_and(|error| !error.is_null()) {
         return Err(failed("LLM stream reported an error"));
+    }
+    // It can come with the last piece or after it.
+    let reason = if anthropic {
+        &value["delta"]["stop_reason"]
+    } else {
+        &value["choices"][0]["finish_reason"]
+    };
+    if let Some(reason) = reason.as_str() {
+        *finish_reason = Some(reason.to_owned());
     }
     let text = if anthropic {
         if value["type"] == "message_stop" {
@@ -686,7 +861,8 @@ mod tests {
             "data: {\"type\":\"message_stop\"}\n",
         ];
         assert_eq!(read(true, &anthropic), ("yo".into(), true));
-        assert!(read_line(br#"data: {"error":{"message":"sk-x"}}"#, false).is_err());
+        let error = br#"data: {"error":{"message":"sk-x"}}"#;
+        assert!(read_line(error, false, &mut None).is_err());
     }
 
     fn question() -> [Message; 2] {
@@ -787,6 +963,7 @@ mod tests {
         }));
         let mut answer = stream(&state, &config, &question(), 9).await.unwrap();
         assert_eq!(answer.next().await.unwrap().as_deref(), Some("All"));
+        assert_eq!(answer.next().await.unwrap().as_deref(), Some(CUT_OFF));
         assert_eq!(answer.next().await.unwrap(), None);
         let error = complete(&state, &config, &question(), 1).await.unwrap_err();
         assert!(
@@ -794,6 +971,117 @@ mod tests {
             "{error}"
         );
         assert!(stream(&state, &config, &question(), 1).await.is_err());
+    }
+
+    #[test]
+    fn a_limit_that_a_model_cannot_give_is_halved() {
+        for refusal in [
+            "max_tokens is too large: 16384. This model supports at most 4096 completion tokens",
+            "max_tokens: 16384 > 8192, which is the maximum allowed number of output tokens",
+            "input length and `max_tokens` exceed context limit",
+            "This model's maximum context length is 8192 tokens",
+        ] {
+            let mut body = json!({"max_tokens": ANSWER_TOKENS});
+            assert!(adapt(&mut body, refusal), "{refusal}");
+            assert_eq!(body, json!({"max_tokens": ANSWER_TOKENS / 2}), "{refusal}");
+        }
+        let refusal = "'max_completion_tokens' is too large";
+        let mut body = json!({"max_completion_tokens": 1000});
+        assert!(adapt(&mut body, refusal));
+        assert!(!adapt(&mut body, refusal));
+        assert_eq!(body, json!({"max_completion_tokens": MIN_TOKENS}));
+        let mut body = json!({"max_tokens": ANSWER_TOKENS});
+        assert!(!adapt(
+            &mut body,
+            "The maximum number of requests is reached"
+        ));
+    }
+
+    /// The reasoning in front of an answer, however it is cut into pieces.
+    #[test]
+    fn the_reasoning_in_front_of_an_answer_is_removed() {
+        for (content, expected) in [
+            ("<think>a {b} c</think>\n\nAnswer", "Answer"),
+            (" \n<think></think><think>ы</think> Answer ", "Answer "),
+            (
+                "  Answer with <think>a tag</think>",
+                "  Answer with <think>a tag</think>",
+            ),
+            ("<thinking> aloud", "<thinking> aloud"),
+            ("<thi", "<thi"),
+            ("<think>no end", ""),
+            ("<think>x</think>", ""),
+            ("plain", "plain"),
+        ] {
+            assert_eq!(without_thoughts(content), expected, "{content:?}");
+            let mut thoughts = Thoughts::default();
+            let mut answer: String = content
+                .chars()
+                .map(|character| thoughts.push(&character.to_string()))
+                .collect();
+            answer.push_str(&thoughts.rest());
+            assert_eq!(answer, expected, "{content:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_ends_at_the_limit_says_so() {
+        let stub = Stub::start(|request| {
+            let body = request.json();
+            if body["stream"] != true {
+                let choice = json!({"message": {"content": "<think>x</think>Half"}, "finish_reason": "length"});
+                return (200, json!({"choices": [choice]}).to_string());
+            }
+            let delta = |content: &str, reason: Value| {
+                let choice = json!({"delta": {"content": content}, "finish_reason": reason});
+                format!("event: x\ndata: {}\n\n", json!({"choices": [choice]}))
+            };
+            let content = if body["max_tokens"] == 1 { "" } else { "Half" };
+            let lines = [
+                delta("<think>x</think>", Value::Null),
+                delta(content, "length".into()),
+                "data: [DONE]\n\n".into(),
+            ];
+            (200, lines.concat())
+        })
+        .await;
+        let state = state(&[&stub]);
+        let config = config(json!({
+            "provider": "ollama", "model": "synthetic", "endpointUrl": stub.origin
+        }));
+        let text = complete(&state, &config, &question(), 9).await.unwrap();
+        assert_eq!(text, format!("Half{CUT_OFF}"));
+        let answer = ask(&state, &config, &question(), 9).await.unwrap();
+        assert!(answer.truncated && answer.text == "Half");
+
+        let mut answer = stream(&state, &config, &question(), 9).await.unwrap();
+        let mut pieces = Vec::new();
+        while let Some(piece) = answer.next().await.unwrap() {
+            pieces.push(piece);
+        }
+        assert_eq!(pieces, ["Half", CUT_OFF]);
+        // The reasoning has taken the whole limit.
+        let mut answer = stream(&state, &config, &question(), 1).await.unwrap();
+        let error = answer.next().await.unwrap_err().to_string();
+        assert!(error.contains("finish reason: length"), "{error}");
+    }
+
+    #[test]
+    fn both_protocols_say_why_a_stream_has_ended() {
+        for (anthropic, line) in [
+            (
+                false,
+                r#"data: {"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+            ),
+            (
+                true,
+                r#"data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+            ),
+        ] {
+            let mut lines = Lines::new(anthropic);
+            lines.push(format!("{line}\n").as_bytes()).unwrap();
+            assert!(is_cut_off(lines.finish_reason.as_deref()), "{line}");
+        }
     }
 
     #[tokio::test]

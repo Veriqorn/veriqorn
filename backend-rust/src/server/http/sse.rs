@@ -10,21 +10,33 @@ use serde_json::Value;
 use std::{
     convert::Infallible,
     pin::Pin,
-    task::{Context, Poll},
+    task::{Context, Poll, ready},
     time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::{
+    sync::mpsc,
+    time::{Instant, Sleep, sleep},
+};
 
 /// Events that may wait for a slow client.
 const BUFFERED_EVENTS: usize = 32;
 /// A client that takes no event for this long is gone.
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest silence of a stream. A model can think for longer than a proxy or
+/// a client waits for the next byte.
+const KEEP_ALIVE: Duration = Duration::from_secs(10);
+/// A comment, which readers of server-sent events skip.
+const COMMENT: &str = ": keep-alive\n\n";
 
 /// The writing end. The response ends when every clone is dropped.
 #[derive(Clone)]
 pub struct EventSender(mpsc::Sender<Bytes>);
 
-struct Events(mpsc::Receiver<Bytes>);
+struct Events {
+    events: mpsc::Receiver<Bytes>,
+    /// Ends when a comment is due.
+    silence: Pin<Box<Sleep>>,
+}
 
 impl hyper::body::Body for Events {
     type Data = Bytes;
@@ -34,15 +46,26 @@ impl hyper::body::Body for Events {
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        self.0
-            .poll_recv(context)
-            .map(|event| event.map(|bytes| Ok(Frame::data(bytes))))
+        let bytes = match self.events.poll_recv(context) {
+            Poll::Ready(Some(bytes)) => bytes,
+            Poll::Ready(None) => return Poll::Ready(None),
+            Poll::Pending => {
+                ready!(self.silence.as_mut().poll(context));
+                Bytes::from_static(COMMENT.as_bytes())
+            }
+        };
+        self.silence.as_mut().reset(Instant::now() + KEEP_ALIVE);
+        Poll::Ready(Some(Ok(Frame::data(bytes))))
     }
 }
 
 pub fn event_stream() -> (EventSender, Response) {
     let (sender, receiver) = mpsc::channel(BUFFERED_EVENTS);
-    let mut response = Response::new(Body::new(Events(receiver)));
+    let events = Events {
+        events: receiver,
+        silence: Box::pin(sleep(KEEP_ALIVE)),
+    };
+    let mut response = Response::new(Body::new(events));
     let headers = response.headers_mut();
     for (name, value) in [
         (header::CONTENT_TYPE, "text/event-stream"),
@@ -85,5 +108,36 @@ impl EventSender {
     /// Returns when the client is gone.
     pub async fn closed(&self) {
         self.0.closed().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    async fn frame(body: &mut Body) -> Option<String> {
+        let data = body.frame().await?.unwrap().into_data().unwrap();
+        Some(String::from_utf8(data.to_vec()).unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_stream_sends_comments() {
+        let (events, response) = event_stream();
+        let mut body = response.into_body();
+        let started = Instant::now();
+        for turn in 1..=2 {
+            assert_eq!(frame(&mut body).await.as_deref(), Some(COMMENT));
+            assert_eq!(started.elapsed(), KEEP_ALIVE * turn);
+        }
+        // An event starts the silence anew.
+        sleep(KEEP_ALIVE / 2).await;
+        assert!(events.try_send(event(None, "x")));
+        assert_eq!(frame(&mut body).await.as_deref(), Some("data: x\n\n"));
+        let sent = Instant::now();
+        assert_eq!(frame(&mut body).await.as_deref(), Some(COMMENT));
+        assert_eq!(sent.elapsed(), KEEP_ALIVE);
+        drop(events);
+        assert_eq!(frame(&mut body).await, None);
     }
 }

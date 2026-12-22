@@ -42,7 +42,6 @@ const OLD_STREAMS: &str = "/chat/conversations/{id}/messages/stream";
 const TIMESTAMPS: &[&str] = &["createdAt", "updatedAt"];
 /// The messages that the model gets, the new one included.
 const HISTORY: i64 = 20;
-const ANSWER_TOKENS: u32 = 1024;
 /// The length of one message, in characters.
 const MAX_CONTENT: usize = 100_000;
 /// How often a running answer checks that its session is still valid.
@@ -430,7 +429,7 @@ async fn generate(
         .await
         .map_err(|error| error.message.into_owned())?
         .ok_or("LLM is not configured")?;
-    let mut answer = llm::stream(state, &config, history, ANSWER_TOKENS)
+    let mut answer = llm::stream(state, &config, history, llm::ANSWER_TOKENS)
         .await
         .map_err(|error| error.to_string())?;
     let mut content = String::new();

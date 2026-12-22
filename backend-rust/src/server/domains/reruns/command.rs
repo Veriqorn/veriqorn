@@ -26,8 +26,17 @@ const ARGUMENTS: &str = "{{selectorArgs}}";
 /// name never looks like an option.
 fn escape_pattern(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
+    // Playwright reads `/…/` with flags as a regular expression of its own.
+    let expression = value
+        .strip_prefix('/')
+        .and_then(|rest| rest.rsplit_once('/'))
+        .is_some_and(|(_, flags)| flags.chars().all(|c| c.is_ascii_alphabetic()));
     for (index, character) in value.chars().enumerate() {
         match character {
+            '/' if index == 0 && expression => {
+                escaped.push_str("[/]");
+                continue;
+            }
             '"' | '\'' | '`' | '$' | ';' | '&' | '|' | '<' | '>' | '\0'..='\x1f' => {
                 escaped.push_str(&format!("\\x{:02x}", u32::from(character)));
                 continue;
@@ -729,6 +738,33 @@ mod tests {
             }
             assert!(render("junit", "mvn test {{selectorArgs}}").is_some());
         }
+    }
+
+    #[test]
+    fn a_name_between_slashes_is_no_expression_of_its_own() {
+        // As Playwright reads the argument of `--grep`.
+        let is_expression = |pattern: &str| {
+            pattern
+                .strip_prefix('/')
+                .and_then(|rest| rest.rsplit_once('/'))
+                .is_some_and(|(_, flags)| flags.chars().all(|c| "dgimsuvy".contains(c)))
+        };
+        for (name, expected) in [
+            ("/login/", "[/]login/"),
+            ("/login/i", "[/]login/i"),
+            ("/a (b)/", r"[/]a \(b\)/"),
+            ("//", "[/]/"),
+            ("/", "/"),
+            ("/api/users returns 200", "/api/users returns 200"),
+        ] {
+            let (expression, arguments) = selection("playwright", &selectors(&[name]));
+            assert_eq!(expression, expected, "{name}");
+            assert!(!is_expression(&expression), "{name}");
+            let command = render("", &expression, &arguments).unwrap();
+            assert!(command.contains(expected), "{command}");
+        }
+        let (expression, _) = selection("playwright", &selectors(&["/a/", "/b/"]));
+        assert!(!is_expression(&expression), "{expression}");
     }
 
     #[test]

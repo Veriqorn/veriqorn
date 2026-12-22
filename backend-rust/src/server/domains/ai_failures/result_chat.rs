@@ -34,9 +34,10 @@ const MAX_HISTORY: i64 = 20;
 /// The newest messages of a thread that are read at once.
 const MAX_MESSAGES: i64 = 500;
 const MAX_HISTORY_UNITS: usize = 32_000;
-const ANSWER_TOKENS: u32 = 512;
 const NOT_CONFIGURED: &str =
     "LLM is not configured. Please configure an LLM connection in Settings to enable chat.";
+/// Starts the reply that tells why there is no answer.
+const FAILED: &str = "Failed to get AI response: ";
 
 pub(super) fn routes() -> Routes {
     const THREAD: &str = "/api/v1/ai-analysis/chat/{testResultId}";
@@ -270,7 +271,8 @@ async fn excerpts(
 }
 
 /// The end of the thread for the model, the oldest message first. It starts with
-/// a question and is not larger than the budget.
+/// a question and is not larger than the budget. The replies that only tell why
+/// there was no answer are not in it: the model did not say them.
 async fn history(
     state: &ServerState,
     context: &ResultContext,
@@ -287,6 +289,7 @@ async fn history(
     let mut units = 0;
     let mut messages: Vec<llm::Message> = rows
         .iter()
+        .filter(|row| !is_notice(row.get(0), row.get(1)))
         .map(|row| llm::Message {
             role: if row.get::<_, &str>(0) == "assistant" {
                 "assistant"
@@ -307,7 +310,31 @@ async fn history(
         messages.pop();
     }
     messages.reverse();
-    Ok(messages)
+    Ok(alternating(messages))
+}
+
+/// Whether the server has written this message in place of an answer.
+fn is_notice(role: &str, content: &str) -> bool {
+    role == "assistant" && (content == NOT_CONFIGURED || content.starts_with(FAILED))
+}
+
+/// Puts questions without an answer between them into one: some models take
+/// turns only.
+fn alternating(messages: Vec<llm::Message>) -> Vec<llm::Message> {
+    let mut turns: Vec<llm::Message> = Vec::new();
+    for message in messages {
+        match turns.last_mut() {
+            Some(last) if last.role == message.role => {
+                // A question that is asked again stands once.
+                if last.content != message.content {
+                    last.content.push_str("\n\n");
+                    last.content.push_str(&message.content);
+                }
+            }
+            _ => turns.push(message),
+        }
+    }
+    turns
 }
 
 /// The reply of the model. A failure is told as a reply, so the thread shows it.
@@ -319,7 +346,7 @@ async fn answer(
     let mut config = match llm::load_config(state).await {
         Ok(Some(config)) => config,
         Ok(None) => return Ok(NOT_CONFIGURED.into()),
-        Err(error) => return Ok(format!("Failed to get AI response: {}", error.message)),
+        Err(error) => return Ok(format!("{FAILED}{}", error.message)),
     };
     config.temperature = Some(0.4);
     let mut messages = vec![llm::Message {
@@ -328,9 +355,9 @@ async fn answer(
     }];
     messages.extend(history(state, context).await?);
     Ok(
-        match llm::complete(state, &config, &messages, ANSWER_TOKENS).await {
+        match llm::complete(state, &config, &messages, llm::ANSWER_TOKENS).await {
             Ok(text) => text.replace('\0', ""),
-            Err(error) => format!("Failed to get AI response: {error}"),
+            Err(error) => format!("{FAILED}{error}"),
         },
     )
 }
@@ -482,8 +509,13 @@ mod tests {
             .iter()
             .map(|message| message["role"].as_str().unwrap())
             .collect();
-        assert_eq!(roles, ["system", "user", "assistant", "user"]);
-        assert_eq!(sent["max_tokens"], ANSWER_TOKENS);
+        // The reply that told that there was no model is not a turn of it.
+        assert_eq!(roles, ["system", "user"]);
+        assert_eq!(
+            sent["messages"][1]["content"],
+            "Why does applyDiscount fail?"
+        );
+        assert_eq!(sent["max_tokens"], llm::ANSWER_TOKENS);
 
         ai.index(&shop, &[("app", &own)]).await;
         ai.post(THREAD, question).await;
@@ -549,6 +581,37 @@ mod tests {
         let body = json!({"content": "y".repeat(MAX_QUESTION + 1)});
         let refused = ai.server.refusal("POST", THREAD, &ai.admin, body).await;
         assert_eq!(refused, "400 CHAT_VALIDATION");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL, see server/testing.rs"]
+    async fn a_failure_of_the_model_is_not_in_the_history() {
+        let turn = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let model = Stub::start(move |_| {
+            if turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                return (500, String::new());
+            }
+            let choice = json!({"message": {"content": "Half"}, "finish_reason": "length"});
+            (200, json!({"choices": [choice]}).to_string())
+        })
+        .await;
+        let ai = AiServer::start(&[&model], &[]).await;
+        shop(&ai).await;
+        connect(&ai, &model).await;
+        let mut replies = Vec::new();
+        for question in ["one", "two", "three"] {
+            let exchange = ai.post(THREAD, json!({"content": question})).await;
+            replies.push(exchange["assistantMessage"]["content"].clone());
+        }
+        let half = format!("Half{}", llm::CUT_OFF);
+        let failed = format!("{FAILED}LLM API error 500");
+        assert_eq!(replies, [json!(half), json!(failed), json!(half)]);
+        let sent = model.received()[2].json();
+        let turns: Vec<_> = sent["messages"].as_array().unwrap()[1..]
+            .iter()
+            .map(|message| message["content"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(turns, ["one", &half, "two\n\nthree"]);
     }
 
     #[tokio::test]

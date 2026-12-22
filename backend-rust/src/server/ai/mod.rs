@@ -169,6 +169,21 @@ pub fn to_fixed(value: f64, digits: i32) -> f64 {
 mod tests {
     use super::*;
 
+    /// Saved settings hold relative paths such as `backend/src`, which Bun
+    /// resolved against `/app`.
+    #[test]
+    fn the_image_of_the_server_resolves_relative_paths_under_app() {
+        let dockerfile = include_str!("../../../Dockerfile").replace('\r', "");
+        let server = dockerfile
+            .split("\nFROM ")
+            .find(|stage| {
+                let first = stage.lines().next().unwrap_or_default();
+                first.ends_with(" AS server")
+            })
+            .expect("a server stage");
+        assert!(server.lines().any(|line| line == "WORKDIR /app"));
+    }
+
     #[test]
     fn numbers_and_text_are_cut_like_in_javascript() {
         assert_eq!(to_fixed(0.125, 2), 0.13);

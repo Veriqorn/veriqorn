@@ -6,7 +6,7 @@
 //! memory the chunks are whole files again.
 
 use super::{
-    jobs, project_keys,
+    ignored, jobs, project_keys,
     repositories::{self, Repository},
     write_setting,
 };
@@ -195,6 +195,7 @@ impl Catalog {
         self.repository_ids.retain(|id| find(id).is_some());
         self.files.retain(|file| {
             find(&file.repository).is_some_and(|repository| repository.takes(&file.path))
+                && !ignored::holds_secret(&file.content)
         });
         self
     }

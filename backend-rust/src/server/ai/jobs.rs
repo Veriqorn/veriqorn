@@ -195,11 +195,14 @@ pub enum Change {
 }
 
 /// Adds a job for local repositories that have changed, unless another server has
-/// done so. `fingerprints` are those of the repositories now.
+/// done so. `fingerprints` are those of the repositories now, and `seen` those
+/// that this server knew before. Of a repository that is not in `seen`, only a
+/// change since its last index job counts.
 pub async fn enqueue_change(
     state: &ServerState,
     project: String,
     fingerprints: &BTreeMap<String, String>,
+    seen: &BTreeMap<String, String>,
 ) -> Result<Change, HttpError> {
     let mut db = state.db().await?;
     let transaction = db.transaction().await?;
@@ -215,9 +218,9 @@ pub async fn enqueue_change(
     // A job writes this when it ends. So it is read after the look for one.
     let summary = catalog::summary(&*transaction, &project).await?;
     let revisions = summary.unwrap_or_default().revisions;
-    let is_indexed = |(id, now): (&String, &String)| {
-        let indexed = revisions.get(id);
-        indexed.is_some_and(|revision| revision.commit == *now)
+    let is_indexed = |(id, now): (&String, &String)| match revisions.get(id) {
+        Some(revision) => revision.commit == *now,
+        None => !seen.contains_key(id),
     };
     if fingerprints.iter().all(is_indexed) {
         return Ok(Change::Indexed);
@@ -652,6 +655,35 @@ mod tests {
             }
             age(&server, 10).await;
         }
+    }
+
+    /// Without polling, only the watcher can find what happened before it looked.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL, see server/testing.rs"]
+    async fn a_change_from_before_the_server_started_is_found() {
+        let directory = Directory::new();
+        let (server, _) = server(&directory).await;
+        let roots = directory.path().to_str().unwrap();
+        configure(&server, json!({"enabled": true})).await;
+        let start = || server.another(&[("LOCAL_REPOSITORY_ROOTS", roots)]);
+        let jobs = async |state: &ServerState| {
+            auto_index::tick(state, Instant::now()).await.unwrap();
+            list(state).await.unwrap().len()
+        };
+        // Nothing has been indexed, so nothing has changed since.
+        assert_eq!(jobs(&start()).await, 0);
+        enqueue(&server.state, "default".into(), Vec::new())
+            .await
+            .unwrap();
+        assert!(run_next(&server.state).await.unwrap());
+        assert_eq!(jobs(&start()).await, 1);
+
+        directory.write("src/offline.ts", "export const offline = 1;\n");
+        let restarted = start();
+        assert_eq!(jobs(&restarted).await, 2);
+        assert!(run_next(&server.state).await.unwrap());
+        assert_eq!(jobs(&restarted).await, 2);
+        assert_eq!(jobs(&start()).await, 2);
     }
 
     #[tokio::test]

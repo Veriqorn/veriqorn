@@ -26,6 +26,9 @@ COPY --from=build /out/veriqorn-server /veriqorn-server
 COPY --from=build /out/server-files/ /
 COPY backend-rust/THIRD-PARTY-NOTICES.txt /licenses/THIRD-PARTY-NOTICES.txt
 COPY backend-rust/src/server/domains/trace_viewer/LICENSES.txt /licenses/TRACE-VIEWER-NOTICES.txt
+# Relative repository paths, such as backend/src, are resolved against this, as
+# Bun resolved them against its workspace.
+WORKDIR /app
 ENV NODE_ENV=production
 USER 65532:65532
 EXPOSE 3001

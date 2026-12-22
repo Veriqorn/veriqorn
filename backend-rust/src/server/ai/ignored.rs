@@ -1,19 +1,81 @@
 //! What is never indexed: files that `.gitignore` names, and files that hold
-//! secrets by their name.
+//! secrets by their name or show one in their text.
 //!
 //! A local repository is often a working copy, and its authors keep builds and
 //! secrets out of Git. Git applies the rules only to files that it does not track.
 //! Here they count for every file. A remote repository has only tracked files.
 
+use serde_json::Value;
 use std::{
     fs,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
 const MAX_RULES: u64 = 1024 * 1024;
-const NO_RULES: &str = "a .gitignore file in it cannot be read or is larger than 1 MiB";
+/// A `.git` or `commondir` file holds one path.
+const MAX_LINK: u64 = 4096;
+
+fn no_rules(file: &str) -> String {
+    format!("the ignore rules in {file} cannot be read or are larger than 1 MiB")
+}
+
+/// Why the rules of a file are not known.
+enum Unread {
+    /// Its directory cannot be searched, so nothing in it can be read at all.
+    Directory,
+    /// The file is there, but not its content.
+    File,
+}
+
+/// Whether the error says that there is no such file. A part of its path can be a
+/// file, as `.git` is in a linked worktree and in a submodule.
+fn is_absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// The first `limit` bytes of a file and one more, if there is one.
+fn start_of(file: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut content = Vec::new();
+    fs::File::open(file)?
+        .take(limit + 1)
+        .read_to_end(&mut content)?;
+    Ok(content)
+}
+
+/// Where Git keeps the rules of a repository that are not in the working copy. In
+/// a linked worktree and in a submodule `.git` is a file that names the directory
+/// of Git. That directory need not be there, as in a container that has only the
+/// worktree.
+fn exclude_file(top: &Path) -> Result<PathBuf, String> {
+    let git = top.join(".git");
+    let exclude = |directory: &Path| directory.join("info/exclude");
+    if !fs::symlink_metadata(&git).is_ok_and(|metadata| metadata.is_file()) {
+        return Ok(exclude(&git));
+    }
+    // The path in a file of Git, or `None` when there is no such file.
+    let link = |file: &Path, mark: &str| match start_of(file, MAX_LINK) {
+        Ok(content) => Ok(String::from_utf8_lossy(&content)
+            .strip_prefix(mark)
+            .map(|path| path.trim().to_owned())),
+        Err(error) if is_absent(&error) => Ok(None),
+        Err(_) => Err(no_rules(".git")),
+    };
+    let Some(directory) = link(&git, "gitdir:")? else {
+        return Ok(exclude(&git));
+    };
+    let directory = top.join(directory);
+    // A linked worktree shares the rules of its repository.
+    let common = link(&directory.join("commondir"), "")?;
+    Ok(exclude(&match common {
+        Some(common) => directory.join(common),
+        None => directory,
+    }))
+}
 
 /// One character of a pattern, or what stands for several.
 #[derive(Debug, PartialEq)]
@@ -293,26 +355,22 @@ impl Rules {
     }
 
     /// `None` when there is no such file. Like Git, it does not follow a link.
-    fn read(file: &Path) -> Result<Option<Self>, String> {
-        let read = || -> io::Result<Option<Vec<u8>>> {
-            match fs::symlink_metadata(file) {
-                Ok(metadata) if metadata.is_file() => {}
-                Ok(_) => return Ok(None),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(error) => return Err(error),
+    fn read(file: &Path) -> Result<Option<Self>, Unread> {
+        match fs::symlink_metadata(file) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Ok(None),
+            Err(error) if is_absent(&error) => return Ok(None),
+            // To look at a file takes no right on it, only on its directories.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                return Err(Unread::Directory);
             }
-            let mut content = Vec::new();
-            let mut file = fs::File::open(file)?.take(MAX_RULES + 1);
-            file.read_to_end(&mut content)?;
-            Ok(Some(content))
-        };
-        match read() {
-            Ok(None) => Ok(None),
-            Ok(Some(content)) if content.len() as u64 <= MAX_RULES => {
+            Err(_) => return Err(Unread::File),
+        }
+        match start_of(file, MAX_RULES) {
+            Ok(content) if content.len() as u64 <= MAX_RULES => {
                 Ok(Some(Self::parse(&String::from_utf8_lossy(&content))))
             }
-            // To go on without the rules would show what they hide.
-            _ => Err(NO_RULES.into()),
+            _ => Err(Unread::File),
         }
     }
 }
@@ -338,10 +396,10 @@ impl Ignored {
         let top = root.ancestors().find(has_git).or_else(allowed);
         let mut ignored = Self::default();
         let mut directory = top.unwrap_or(root).to_owned();
-        ignored.add(&directory.join(".git/info/exclude"))?;
+        ignored.add(&exclude_file(&directory)?, ".git/info/exclude")?;
         let inside = root.strip_prefix(&directory).unwrap_or(Path::new(""));
         for part in inside {
-            ignored.add(&directory.join(".gitignore"))?;
+            ignored.add(&directory.join(".gitignore"), "a .gitignore above it")?;
             directory.push(part);
             ignored.place.extend(part.to_string_lossy().chars());
             ignored.place.push('/');
@@ -349,22 +407,30 @@ impl Ignored {
         Ok(ignored)
     }
 
-    fn add(&mut self, file: &Path) -> Result<(), String> {
-        if let Some(rules) = Rules::read(file)? {
+    /// Adds the rules above the repository. To go on without them would show what
+    /// they hide.
+    fn add(&mut self, file: &Path, name: &str) -> Result<(), String> {
+        if let Some(rules) = Rules::read(file).map_err(|_| no_rules(name))? {
             self.rules.push((self.place.len(), Arc::new(rules)));
         }
         Ok(())
     }
 
     /// The rules in a directory below. `path` is its path in the repository, empty
-    /// or with a `/` at the end.
-    pub fn enter(&self, directory: &Path, path: &str) -> Result<Self, String> {
+    /// or with a `/` at the end. `None` when nothing in the directory can be read,
+    /// so it is to be left out.
+    pub fn enter(&self, directory: &Path, path: &str) -> Result<Option<Self>, String> {
         let mut inner = self.clone();
-        if let Some(rules) = Rules::read(&directory.join(".gitignore"))? {
-            let length = self.place.len() + path.chars().count();
-            inner.rules.push((length, Arc::new(rules)));
+        match Rules::read(&directory.join(".gitignore")) {
+            Ok(Some(rules)) => {
+                let length = self.place.len() + path.chars().count();
+                inner.rules.push((length, Arc::new(rules)));
+            }
+            Ok(None) => {}
+            Err(Unread::Directory) => return Ok(None),
+            Err(Unread::File) => return Err(no_rules(&format!("{path}.gitignore"))),
         }
-        Ok(inner)
+        Ok(Some(inner))
     }
 
     /// `path` is one in the repository, directly in the directory of these rules.
@@ -458,7 +524,141 @@ pub fn is_secret(directory: &str, name: &str) -> bool {
         || directories.any(|name| is_word(&name))
         || SECRET_NAMES.contains(&whole.as_str())
         || ending == "json"
-            && (whole.starts_with("serviceaccount") || whole.contains("firebaseadminsdk"))
+            && (whole.starts_with("serviceaccount")
+                || whole.contains("firebaseadminsdk")
+                || words.iter().any(|word| word == "key")
+                    && words.iter().any(|word| KEY_OWNERS.contains(&word.as_str()))
+                || whole == "auth"
+                    && !directory
+                        .split('/')
+                        .any(|name| TEXT_DIRECTORIES.contains(&name.to_lowercase().as_str())))
+}
+
+/// Keys of a service with these words in their name, such as `gcp-key.json`.
+const KEY_OWNERS: &[&str] = &[
+    "account", "deploy", "gcp", "gke", "google", "private", "sa", "service", "signing",
+];
+/// An `auth.json` in one of these directories holds the texts of a sign-in page.
+const TEXT_DIRECTORIES: &[&str] = &[
+    "i18n",
+    "l10n",
+    "lang",
+    "langs",
+    "languages",
+    "locale",
+    "locales",
+    "translations",
+];
+
+/// The starts of access tokens, and how many characters follow at least.
+const TOKENS: &[(&str, usize)] = &[
+    ("ghp_", 36),
+    ("gho_", 36),
+    ("ghs_", 36),
+    ("ghu_", 36),
+    ("github_pat_", 60),
+    ("glpat-", 20),
+    ("sk-ant-", 40),
+    ("sk-proj-", 40),
+    ("xoxb-", 40),
+    ("xoxp-", 40),
+];
+
+/// Whether the text of a file shows that it holds secrets, whatever its name is:
+/// a private key, an access token of a known form, or the cookies of a browser
+/// that has signed in. A password of no known form is not found.
+pub fn holds_secret(text: &str) -> bool {
+    has_private_key(text) || has_token(text) || is_browser_state(text)
+}
+
+/// The text from `at` with at most `length` bytes.
+fn part(text: &str, at: usize, length: usize) -> &str {
+    let mut end = text.len().min(at + length);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[at..end]
+}
+
+/// A PEM header with a key after it. Code that only looks for the header has none.
+fn has_private_key(text: &str) -> bool {
+    text.match_indices("PRIVATE KEY").any(|(at, found)| {
+        let mut from = at.saturating_sub(40);
+        while !text.is_char_boundary(from) {
+            from += 1;
+        }
+        let header = text[from..at]
+            .rsplit_once("-----BEGIN ")
+            .is_some_and(|(_, kind)| kind.chars().all(|c| c.is_ascii_uppercase() || c == ' '));
+        let rest = &text[at + found.len()..];
+        let rest = rest.strip_prefix(" BLOCK").unwrap_or(rest);
+        header
+            && rest.starts_with("-----")
+            && part(rest, 0, 600)
+                .split(|c: char| !(c.is_ascii_alphanumeric() || "+/=".contains(c)))
+                .any(|line| {
+                    line.len() >= 40
+                        && line.contains(|c: char| c.is_ascii_digit())
+                        && line.contains(|c: char| c.is_ascii_uppercase())
+                        && line.contains(|c: char| c.is_ascii_lowercase())
+                })
+    })
+}
+
+/// Not a placeholder such as `xxxxxxxx` or the key of an example.
+fn is_random(token: &str, different: usize) -> bool {
+    let mut characters: Vec<char> = token.chars().collect();
+    characters.sort_unstable();
+    characters.dedup();
+    characters.len() >= different && !token.contains("EXAMPLE")
+}
+
+/// What follows `start` where it is not the middle of a word, up to the first
+/// character that no token has.
+fn tokens<'a>(
+    text: &'a str,
+    start: &'static str,
+    takes: fn(char) -> bool,
+) -> impl Iterator<Item = &'a str> {
+    text.match_indices(start)
+        .filter(|(at, _)| !text[..*at].ends_with(|c: char| c.is_ascii_alphanumeric()))
+        .map(move |(at, _)| {
+            let rest = &text[at + start.len()..];
+            &rest[..rest.find(|c| !takes(c)).unwrap_or(rest.len())]
+        })
+}
+
+fn has_token(text: &str) -> bool {
+    let known = TOKENS.iter().any(|(start, length)| {
+        let takes = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+        tokens(text, start, takes).any(|token| token.len() >= *length && is_random(token, 10))
+    });
+    // The id of an access key of AWS. Its secret is next to it.
+    known
+        || ["AKIA", "ASIA"].into_iter().any(|start| {
+            let takes = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit();
+            tokens(text, start, takes).any(|token| token.len() == 16 && is_random(token, 8))
+        })
+}
+
+/// The stored state of a browser, as Playwright saves it after a sign-in.
+fn is_browser_state(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    if !(text.starts_with('{') && text.contains("\"cookies\"") && text.contains("\"origins\"")) {
+        return false;
+    }
+    let Ok(state) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let has = |list: &str, field: &str| {
+        let mut items = state[list].as_array().into_iter().flatten();
+        items.any(|item| match &item[field] {
+            Value::String(value) => !value.is_empty(),
+            Value::Array(values) => !values.is_empty(),
+            _ => false,
+        })
+    };
+    has("cookies", "value") || has("origins", "localStorage")
 }
 
 /// The words of a name in lower case: `clientSecret-1` has three.
@@ -484,6 +684,7 @@ fn words(name: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::server::ai::testing::Directory;
+    use serde_json::json;
 
     fn ignores(rules: &str, path: &str) -> bool {
         let rules = Rules::parse(rules);
@@ -586,6 +787,74 @@ mod tests {
         assert!(ignored.enter(&root, "").is_err());
     }
 
+    /// In a linked worktree and in a submodule `.git` is a file.
+    #[test]
+    fn the_rules_of_git_are_found_through_a_git_file() {
+        let base = Directory::new();
+        base.write("main/.git/info/exclude", "shared.ts\n");
+        base.write("main/.git/worktrees/w/commondir", "../..\n");
+        base.write("w/.git", "gitdir: ../main/.git/worktrees/w\n");
+        base.write("main/.git/modules/sub/info/exclude", "module.ts\n");
+        base.write("main/sub/.git", "gitdir: ../.git/modules/sub\n");
+        base.write("alone/.git", "gitdir: /nowhere/.git/worktrees/alone\n");
+        base.write("odd/.git", "not a link\n");
+        for (top, hidden) in [
+            ("w", Some("shared.ts")),
+            ("main/sub", Some("module.ts")),
+            ("alone", None),
+            ("odd", None),
+        ] {
+            base.write(&format!("{top}/.gitignore"), "own.ts\n");
+            let root = base.path().join(top);
+            let above = Ignored::above(&root, |_| false).unwrap_or_else(|error| panic!("{error}"));
+            let ignored = above.enter(&root, "").unwrap().unwrap();
+            assert!(ignored.ignores("own.ts", false), "{top}");
+            assert!(!ignored.ignores("a.ts", false), "{top}");
+            if let Some(hidden) = hidden {
+                assert!(ignored.ignores(hidden, false), "{top}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_tells_that_a_file_holds_secrets() {
+        // Made up, and in pieces so that this file holds none.
+        let line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
+        let key = |kind: &str, body: &str| format!("-----BEGIN {kind}-----\n{body}\n");
+        let pem = key("PRIVATE KEY", line);
+        let token = |start: &str| format!("{start}a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0");
+        for text in [
+            pem.clone(),
+            key("RSA PRIVATE KEY", line),
+            key("OPENSSH PRIVATE KEY", line),
+            key("PGP PRIVATE KEY BLOCK", &format!("Version: 1\n\n{line}")),
+            json!({"type": "service_account", "private_key": pem}).to_string(),
+            format!("const key = `{pem}`;"),
+            token("token = \"ghp_"),
+            token("key: sk-ant-api03-"),
+            format!("aws_access_key_id = AKIA{}", "Q7RTZ2MXB9KD4WVN"),
+            json!({"cookies": [{"name": "s", "value": "v"}], "origins": []}).to_string(),
+            json!({"cookies": [], "origins": [{"origin": "o", "localStorage": [{}]}]}).to_string(),
+        ] {
+            assert!(holds_secret(&text), "{text}");
+        }
+        // Split, so that the secret scan of the repository does not take these.
+        for text in [
+            concat!("if (pem.startsWith('-----BEGIN ", "PRIVATE KEY-----')) {}").to_owned(),
+            key("PRIVATE KEY", "..."),
+            key("PUBLIC KEY", line),
+            key("CERTIFICATE", line),
+            format!("ghp_{}", "x".repeat(36)),
+            token("highp_"),
+            "AKIAIOSFODNN7EXAMPLE".to_owned(),
+            json!({"cookies": [], "origins": []}).to_string(),
+            json!({"cors": {"cookies": true, "origins": ["a"]}}).to_string(),
+            json!({"password": "Password", "token": "Token"}).to_string(),
+        ] {
+            assert!(!holds_secret(&text), "{text}");
+        }
+    }
+
     #[test]
     fn a_name_tells_that_a_file_holds_secrets() {
         for path in [
@@ -607,6 +876,11 @@ mod tests {
             "deploy/secrets/db.yaml",
             "server.pem",
             "playwright/storageState.json",
+            "auth.json",
+            "e2e/Auth.json",
+            "deploy/gcp-key.json",
+            "sa-key.json",
+            "deployKey.json",
         ] {
             let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
             assert!(is_secret(directory, name), "{path}");
@@ -623,6 +897,12 @@ mod tests {
             "tokens.json",
             "charts/service-account.yaml",
             "keyboard.json",
+            "primary-key.json",
+            "hot-keys.json",
+            "src/locales/en/auth.json",
+            "i18n/auth.json",
+            "auth.config.json",
+            "src/auth.ts",
         ] {
             let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
             assert!(!is_secret(directory, name), "{path}");
