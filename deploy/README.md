@@ -105,7 +105,7 @@ Only `docker compose down -v` removes persisted application data.
 | `frontend` | Web UI on port `3000` | Long-running |
 | `backend` | API, auth, uploads, and application logic on port `3001` | Long-running |
 | `postgres` | PostgreSQL database stored in the `postgres_data` named volume | Long-running |
-| `minio` | S3-compatible object storage stored in the `minio_data` named volume | Long-running |
+| `minio` | S3-compatible object storage ([Silo](https://github.com/pgsty/silo)) stored in the `minio_data` named volume | Long-running |
 | `minio-init` | One-shot bucket bootstrap for `artifacts`, `traces`, and `screenshots` | Exits after successful initialization |
 
 A fresh installation starts 5 containers total. In steady state, 4 stay running and `minio-init` remains completed.
@@ -165,6 +165,24 @@ docker compose -f docker-compose.yml up -d
 To pin a specific release, set `PLATFORM_VERSION` in `.env`.
 
 If you stay on the same PostgreSQL major version, the existing database volume continues to work across application updates. A PostgreSQL major upgrade is different: treat that as a database migration and take a backup first.
+
+### Object storage: Silo in place of MinIO
+
+MinIO no longer publishes `minio/minio` and `minio/mc` on Docker Hub. The
+`minio` and `minio-init` services now use [Silo](https://github.com/pgsty/silo),
+a maintained fork of MinIO under the same license (AGPL-3.0). The image is
+pinned by digest. Service names, variables and the data volume stay the same,
+and `docker compose up -d` is the whole upgrade. We checked with test data that
+Silo reads the objects and the service account that the previous images wrote.
+Back up the object storage volume before you upgrade an installation that
+matters.
+
+Going back to a Compose file with the MinIO images needs those images on the
+machine already. The objects stay readable, but the application gets
+"access denied" until `minio-init` has run again, so run
+`docker compose up -d`. In our test that first run did not finish: if
+`minio-init` runs longer than a minute, stop it, run `docker compose down`
+(without `-v`) and `docker compose up -d` once more.
 
 The bundled update agent pulls immutable image digests and verifies their
 keyless Cosign signatures before switching versions. Keep

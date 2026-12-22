@@ -18,10 +18,10 @@ change `docker-compose.yml`. Do not confuse it with
   published `backend` and `frontend` images, which this installation does not
   use. To update, back up the database, update the checkout and run
   `up -d --build` again. Without `--build` Compose keeps the old images.
-- Docker Hub no longer serves `minio/minio` and `minio/mc` (checked in December
-  2026). A machine that does not have the two images of the Compose file yet
-  cannot start this installation until you provide them, for example with
-  `docker save` and `docker load`. This is true for `docker-compose.yml`, too.
+- The object storage is [Silo](https://github.com/pgsty/silo), a maintained fork
+  of MinIO, because MinIO no longer publishes its images on Docker Hub. An
+  existing MinIO volume is used as it is; see
+  [Object storage](README.md#object-storage-silo-in-place-of-minio).
 - The server image has no shell. The health check of Compose runs
   `veriqorn-server --healthcheck`, which asks `/healthz` in the container. It
   does not check the database or MinIO.
