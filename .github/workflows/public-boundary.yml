@@ -45,7 +45,7 @@ jobs:
               echo 'Create commits with: git commit -s' >&2
               exit 1
             fi
-          done < <(git rev-list "origin/$BASE_REF..HEAD")
+          done < <(git rev-list --no-merges "origin/$BASE_REF..HEAD")
 
       - name: Reject private implementation paths
         run: |
