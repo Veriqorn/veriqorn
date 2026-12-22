@@ -381,7 +381,7 @@ pub(super) async fn persist_transition(
         return Err(ApiError(
             StatusCode::CONFLICT,
             "INDEX_JOB_TRANSITION_MISMATCH",
-            "Rust and Enterprise index job snapshots differ".into(),
+            "Rust and Bun index job snapshots differ".into(),
         ));
     }
     let sequence = i64::try_from(request.sequence).map_err(|_| {

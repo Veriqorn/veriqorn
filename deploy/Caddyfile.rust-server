@@ -1,0 +1,37 @@
+# One origin for the web interface and the Rust server. The routes of the server
+# are listed in backend-rust/src/server/route_list.rs.
+#
+# Caddy keeps the Host header and sets X-Forwarded-For, -Host and -Proto itself.
+# /ws depends on this: the server compares the Origin of the page with
+# CORS_ORIGINS and with Host.
+#
+# The server and the frontend set their own security headers. Do not add
+# X-Frame-Options here: the trace viewer is shown in a frame.
+{$VERIQORN_SITE_ADDRESS} {
+  # Server-sent events must reach the client at once, so they are not compressed.
+  @compressible not path /api/v1/mcp/sse /mcp/sse /api/v1/chat/conversations/*/message-streams /chat/conversations/*/messages/stream
+  encode @compressible zstd gzip
+
+  @https protocol https
+  header @https ?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+  # /api, the live WebSocket, files and traces of runs, and the old paths
+  # without /api that reporters and integrations still use.
+  @server path /api/* /healthz /ws /trace-viewer /trace-viewer/* /playwright-trace-viewer /playwright-trace-viewer/* /test-results/* /auth/* /upload/* /allure-import/* /webhooks/* /ai-analysis/* /mcp/* /chat/* /settings/* /profile/api-keys /profile/api-keys/*
+  # /profile and /settings are also pages of the web interface. Only the update
+  # of a profile can be told apart; use /api/v1/profile to read it.
+  @profileUpdate {
+    method PUT
+    path /profile
+  }
+
+  handle @server {
+    reverse_proxy server:3001
+  }
+  handle @profileUpdate {
+    reverse_proxy server:3001
+  }
+  handle {
+    reverse_proxy frontend:3000
+  }
+}

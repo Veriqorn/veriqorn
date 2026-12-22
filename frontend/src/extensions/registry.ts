@@ -88,15 +88,6 @@ export const settingsContributions = (extensions: ReadonlyArray<LoadedFrontendEx
 export const resultDetailContributions = (extensions: ReadonlyArray<LoadedFrontendExtension>): FrontendResultDetailContribution[] =>
   extensions.flatMap((extension) => extension.resultDetails ?? []).sort((left, right) => (left.order ?? 0) - (right.order ?? 0))
 
-/** Shared entitlement rule for extension navigation, settings, and routes. */
-export const isFrontendContributionEntitled = (
-  requiredEntitlement: string | undefined,
-  isProLicensed: boolean,
-  bundledEntitlements?: readonly string[],
-): boolean => !requiredEntitlement || (bundledEntitlements === undefined
-  ? isProLicensed
-  : bundledEntitlements.includes(requiredEntitlement))
-
 export const routeContributions = (extensions: ReadonlyArray<LoadedFrontendExtension>): FrontendRouteContribution[] =>
   extensions.flatMap((extension) => (extension.routes ?? []).map((route) => ({ extension, route })))
     .map(({ extension, route }) => {

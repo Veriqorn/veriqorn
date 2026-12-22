@@ -1,4 +1,4 @@
-# Community dependency audit ? 2026-11-08
+# Dependency audit ? 2026-11-08
 
 Registry snapshot and work started 2026-11-07; verification completed 2026-11-08.
 Only stable npm latest releases were selected. Transitive packages follow their
@@ -14,7 +14,7 @@ Product/SDK release numbers and published release metadata are unchanged.
 - bun run check: passes, including backend lint/typecheck/build, 56 backend
   tests (3 with PostgreSQL), frontend lint/typecheck/build, 33 frontend tests,
   and both public SDK package checks.
-- Community backend and frontend Docker images build on Bun 1.4.4.
+- Backend and frontend Docker images build on Bun 1.4.4.
 - Isolated container smoke tests: fresh database bootstrap, health, login,
   authenticated project reads and frontend delivery pass.
 
@@ -50,7 +50,7 @@ were refreshed. Transitive major versions are not forced indiscriminately.
 
 ## Tooling and ongoing checks
 
-Both Community CI checks use Node 26.13.0, Bun 1.4.4, audit and an isolated
+Both CI checks use Node 26.13.0, Bun 1.4.4, audit and an isolated
 PostgreSQL 14 service. Locally, VERIQORN_TEST_DATABASE_URL enables the database
 suite, which creates and drops only randomly named test databases.
 

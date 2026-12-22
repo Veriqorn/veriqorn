@@ -1,4 +1,3 @@
-import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import * as ReactRuntime from 'react'
 import {
@@ -30,8 +29,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import { sidebarNavigation } from '@/features/navigation/navigation'
-import { isFrontendContributionEntitled, loadFrontendExtensions, navigationContributions, type LoadedFrontendExtension } from '@/extensions/registry'
-import { getAiLicenseConfigQueryOptions, getCapabilitiesQueryOptions } from '@/lib/queries'
+import { loadFrontendExtensions, navigationContributions, type LoadedFrontendExtension } from '@/extensions/registry'
 import { env } from '@/lib/env'
 import {
 
@@ -58,7 +56,7 @@ const iconMap = {
 
 type ExtensionHeaderAction = { disabled?: boolean; id: string; label: string; primary?: boolean }
 
-const resolveShellMeta = (pathname: string) => {
+const resolveShellMeta = (pathname: string, extensionTitle?: string) => {
   const scopedPath = stripProjectScopePrefix(pathname)
 
   if (scopedPath === '/dashboard') {
@@ -79,10 +77,7 @@ const resolveShellMeta = (pathname: string) => {
   if (pathname === '/profile') {
     return { eyebrow: null, title: 'Profile' }
   }
-  if (scopedPath === '/extensions/enterprise-ai/coverage') {
-    return { eyebrow: null, title: 'Coverage' }
-  }
-  return { eyebrow: null, title: 'Veriqorn' }
+  return { eyebrow: null, title: extensionTitle ?? 'Veriqorn' }
 }
 
 const isNavigationItemActive = (pathname: string, itemId: string) => {
@@ -139,12 +134,6 @@ export function AppShell() {
   const [frontendExtensions, setFrontendExtensions] = useState<LoadedFrontendExtension[]>([])
   const [extensionHeaderActions, setExtensionHeaderActions] = useState<ExtensionHeaderAction[]>([])
 
-  const capabilitiesQuery = useQuery(getCapabilitiesQueryOptions(apiClient))
-  const licenseConfigQuery = useQuery(getAiLicenseConfigQueryOptions(apiClient))
-  const hasStoredProConfig =
-    licenseConfigQuery.data?.mode === 'pro_self_hosted' &&
-    licenseConfigQuery.data?.hasStoredLicense === true
-  const isProLicensed = Boolean(capabilitiesQuery.data?.licensed) || hasStoredProConfig
   const routeProjectId = extractProjectIdFromPath(location.pathname)
   const currentProjectId = normalizeProjectId(routeProjectId ?? activeProjectId)
   // Extensions are rendered through AppShell's outlet.  The bridge must exist
@@ -155,7 +144,8 @@ export function AppShell() {
     activeProjectId: currentProjectId || null,
     react: ReactRuntime,
     api: { request: apiClient.request, requestRaw: apiClient.requestRaw },
-    isProLicensed,
+    // Existing SDK modules expect this field. All installed extensions are available.
+    isProLicensed: true,
     user: user ? { id: user.id, name: user.name, role: user.role } : null,
   }
 
@@ -181,12 +171,12 @@ export function AppShell() {
 
   useEffect(() => { setExtensionHeaderActions([]) }, [location.pathname])
 
-  const visibleNavigation = sidebarNavigation.filter((item) => item.id !== 'settings' && (!item.requiresPro || isProLicensed))
+  const visibleNavigation = sidebarNavigation.filter((item) => item.id !== 'settings')
   const settingsNavigation = sidebarNavigation.find((item) => item.id === 'settings')
   const visibleExtensionNavigation = navigationContributions(frontendExtensions)
-    .filter((item) => isFrontendContributionEntitled(item.requiredEntitlement, isProLicensed, capabilitiesQuery.data?.bundledEntitlements))
   const selectableProjects = projects.filter((project) => !project.isArchived)
-  const shellMeta = resolveShellMeta(location.pathname)
+  const activeExtension = visibleExtensionNavigation.find((item) => !item.external && item.href === stripProjectScopePrefix(location.pathname))
+  const shellMeta = resolveShellMeta(location.pathname, activeExtension?.label)
   const showExpandedContent = !isSidebarCollapsed || isMobileNavOpen
   const appVersion = (env.appVersion || 'dev').replace(/^v/i, '')
   const handleProjectChange = async (nextProjectId: string) => {

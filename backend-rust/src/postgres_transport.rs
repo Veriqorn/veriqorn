@@ -22,9 +22,12 @@ use tokio_rustls::{
     TlsConnector,
     client::TlsStream as RustlsStream,
     rustls::{
-        ClientConfig, RootCertStore,
-        crypto::ring::default_provider,
-        pki_types::{CertificateDer, ServerName, pem::PemObject},
+        self, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
+        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        crypto::{
+            CryptoProvider, ring::default_provider, verify_tls12_signature, verify_tls13_signature,
+        },
+        pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject},
     },
 };
 
@@ -40,11 +43,82 @@ impl PostgresTls {
         if roots.is_empty() {
             return Err("RUST_POSTGRES_CA_FILE contains no certificates".into());
         }
-        let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+        Ok(Self::from_roots(roots)?)
+    }
+
+    /// Verifies the server certificate and host name against the given roots.
+    pub fn from_roots(roots: RootCertStore) -> Result<Self, rustls::Error> {
+        verified_connector(roots).map(Self)
+    }
+
+    /// Encrypts the connection without checking who is on the other side.
+    pub fn without_verification() -> Result<Self, rustls::Error> {
+        let provider = Arc::new(default_provider());
+        let config = ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyCertificate(provider)))
             .with_no_client_auth();
         Ok(Self(TlsConnector::from(Arc::new(config))))
+    }
+}
+
+/// A TLS client that verifies the peer against the given roots.
+pub fn verified_connector(roots: RootCertStore) -> Result<TlsConnector, rustls::Error> {
+    let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(config)))
+}
+
+/// Backs `DATABASE_SSL_REJECT_UNAUTHORIZED=false`. Signatures are still checked,
+/// so the peer must own the key of the certificate it presents.
+#[derive(Debug)]
+struct AcceptAnyCertificate(Arc<CryptoProvider>);
+
+impl ServerCertVerifier for AcceptAnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
     }
 }
 

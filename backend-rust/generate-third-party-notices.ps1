@@ -25,7 +25,7 @@ try {
   }
 
   $sections = [System.Collections.Generic.List[string]]::new()
-  $sections.Add("Third-party notices for veriqorn-rust-runs-reader")
+  $sections.Add("Third-party notices for veriqorn-rust-runs-reader and veriqorn-server")
   $sections.Add("Target: $TargetTriple")
   $sections.Add("Generated from the offline Cargo.lock dependency graph. This is a source-level draft; compare it with the final image SBOM before release.")
   $sections.Add("Local Veriqorn code and its license are not included in this dependency inventory.")
@@ -60,6 +60,13 @@ try {
     }
   }
 
+  # Files of others that veriqorn-server embeds are not Cargo packages.
+  $sections.Add("================================================================")
+  $sections.Add("Embedded files: Playwright Trace Viewer (veriqorn-server only)")
+  $sections.Add("")
+  $viewerNotices = Join-Path $PSScriptRoot "src/server/domains/trace_viewer/LICENSES.txt"
+  $sections.Add([System.IO.File]::ReadAllText($viewerNotices))
+
   if ($missing.Count -gt 0) {
     $sections.Insert(4, "Packages requiring manual license-text review: $($missing -join ', ')")
   }
@@ -69,7 +76,9 @@ try {
   if (-not $outputFile.StartsWith($rustRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "OutputPath must stay inside backend-rust"
   }
-  $content = [string]::Join("`n", $sections)
+  # License files come with trailing spaces and mixed line endings, which
+  # "git diff --check" reports.
+  $content = [regex]::Replace([string]::Join("`n", $sections), "[ \t\r]+(?=\n|\z)", "")
   [System.IO.File]::WriteAllText($outputFile, $content, [System.Text.UTF8Encoding]::new($false))
   "packages=$($packages.Count)"
   "missing_license_text_or_expression=$($missing.Count)"

@@ -26,8 +26,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { getAiLicenseConfigQueryOptions, getCapabilitiesQueryOptions } from '@/lib/queries'
-import { isFrontendContributionEntitled, loadFrontendExtensions, resultDetailContributions, type LoadedFrontendExtension } from '@/extensions/registry'
+import { loadFrontendExtensions, resultDetailContributions, type LoadedFrontendExtension } from '@/extensions/registry'
 import type {
   TestAttachment,
   TestResult,
@@ -411,36 +410,31 @@ function extractTraceAttachmentFromPayload(payload: unknown, attachmentId: strin
     return null
   }
 
-  const resultQueue = [...normalized.items]
-  while (resultQueue.length > 0) {
-    const result = resultQueue.shift()
-    if (!isRecord(result) || !Array.isArray(result.steps)) continue
+  // Results and their steps both carry files.
+  const queue: unknown[] = [...normalized.items]
+  while (queue.length > 0) {
+    const node = queue.shift()
+    if (!isRecord(node)) continue
 
-    const stepQueue = [...result.steps]
-    while (stepQueue.length > 0) {
-      const step = stepQueue.shift()
-      if (!isRecord(step)) continue
-
-      if (Array.isArray(step.attachments)) {
-        for (const attachment of step.attachments) {
-          if (!isRecord(attachment) || typeof attachment.id !== 'string' || attachment.id !== attachmentId) continue
-          return {
-            id: attachment.id,
-            isTrace: Boolean(attachment.isTrace),
-            name: typeof attachment.name === 'string' && attachment.name ? attachment.name : 'Attachment',
-            source: typeof attachment.source === 'string' ? attachment.source : '',
-            traceAssetUrl: typeof attachment.traceAssetUrl === 'string' ? attachment.traceAssetUrl : undefined,
-            traceTokenExpiresAt: typeof attachment.traceTokenExpiresAt === 'string' ? attachment.traceTokenExpiresAt : undefined,
-            traceViewerUrl: typeof attachment.traceViewerUrl === 'string' ? attachment.traceViewerUrl : undefined,
-            type: typeof attachment.type === 'string' && attachment.type ? attachment.type : 'application/octet-stream',
-          }
+    if (Array.isArray(node.attachments)) {
+      for (const attachment of node.attachments) {
+        if (!isRecord(attachment) || typeof attachment.id !== 'string' || attachment.id !== attachmentId) continue
+        return {
+          id: attachment.id,
+          isTrace: Boolean(attachment.isTrace),
+          name: typeof attachment.name === 'string' && attachment.name ? attachment.name : 'Attachment',
+          source: typeof attachment.source === 'string' ? attachment.source : '',
+          traceAssetUrl: typeof attachment.traceAssetUrl === 'string' ? attachment.traceAssetUrl : undefined,
+          traceTokenExpiresAt: typeof attachment.traceTokenExpiresAt === 'string' ? attachment.traceTokenExpiresAt : undefined,
+          traceViewerUrl: typeof attachment.traceViewerUrl === 'string' ? attachment.traceViewerUrl : undefined,
+          type: typeof attachment.type === 'string' && attachment.type ? attachment.type : 'application/octet-stream',
+          viewerSameOrigin: attachment.viewerSameOrigin === true,
         }
       }
-
-      if (Array.isArray(step.childSteps)) {
-        stepQueue.push(...step.childSteps)
-      }
     }
+
+    if (Array.isArray(node.steps)) queue.push(...node.steps)
+    if (Array.isArray(node.childSteps)) queue.push(...node.childSteps)
   }
 
   return null
@@ -695,11 +689,13 @@ type ResolvedAttachmentPreviewKind = AttachmentPreviewKind | 'trace'
 
 type AttachmentPreviewState = {
   attachment: TestAttachment
+  downloadUrl?: string
   error?: string
   kind: ResolvedAttachmentPreviewKind
   loading: boolean
   objectUrl?: string
   text?: string
+  /** Set only when the server declared the viewer safe to run with its own origin. */
   viewerUrl?: string
 }
 
@@ -761,12 +757,23 @@ function AttachmentPreviewSurface({
   }
 
   if (preview.kind === 'trace') {
+    // The viewer needs its service worker, so it cannot run without its origin.
     return preview.viewerUrl ? (
       <div className={`${traceHeightClass} overflow-hidden rounded-xl border border-[rgb(var(--app-line))] bg-[#0f172a] p-2`}>
-        <iframe className="h-full w-full rounded-lg border border-white/10 bg-white" sandbox="allow-downloads allow-scripts" src={preview.viewerUrl} title="Playwright Trace Viewer" />
+        <iframe className="h-full w-full rounded-lg border border-white/10 bg-white" sandbox="allow-downloads allow-same-origin allow-scripts" src={preview.viewerUrl} title="Playwright Trace Viewer" />
       </div>
     ) : (
-      <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Trace viewer URL is unavailable.</div>
+      <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        <p>
+          The built-in trace viewer is turned off on this server, because it cannot isolate an uploaded trace from the application. Download the trace and open it with{' '}
+          <code className="font-mono text-xs">npx playwright show-trace &lt;file&gt;</code>.
+        </p>
+        <Button asChild size="sm" variant="outline">
+          <a download href={preview.downloadUrl}>
+            Download trace
+          </a>
+        </Button>
+      </div>
     )
   }
 
@@ -849,6 +856,14 @@ function useAttachmentPreviewState(apiClient: ApiClient, projectId: string, laun
     if (attachment.isTrace || attachment.traceViewerUrl || attachment.traceAssetUrl) {
       const payload = await apiClient.get<unknown>(buildRunResultsUrl(projectId, launchId))
       const refreshedAttachment = extractTraceAttachmentFromPayload(payload, attachment.id) ?? attachment
+      if (!refreshedAttachment.viewerSameOrigin) {
+        return {
+          attachment: refreshedAttachment,
+          downloadUrl: buildAttachmentDownloadUrl(projectId, launchId, attachment.id),
+          kind: 'trace',
+          loading: false,
+        }
+      }
       if (!refreshedAttachment.traceViewerUrl) {
         throw new Error('Trace preview URL is unavailable. Refresh launch details and try again.')
       }
@@ -951,11 +966,11 @@ export function AttachmentList({
   projectId: string
   result: TestResult
 }) {
-  const attachments = collectAttachments(result.steps ?? [])
+  const attachments = [...(result.attachments ?? []), ...collectAttachments(result.steps ?? [])]
   const traceAttachments = attachments.filter((attachment) => isTraceAttachment(attachment))
 
   if (attachments.length === 0) {
-    return <p className="text-sm text-[rgb(var(--app-muted))]">No step attachments.</p>
+    return <p className="text-sm text-[rgb(var(--app-muted))]">No attachments.</p>
   }
 
   return (
@@ -963,7 +978,7 @@ export function AttachmentList({
       <div className="rounded-xl border border-[rgb(var(--app-line))] bg-[rgb(var(--app-surface))]/70 px-4 py-3">
         <p className="text-sm font-medium text-[rgb(var(--app-ink))]">Attachments summary</p>
         <p className="mt-1 text-xs text-[rgb(var(--app-muted))]">
-          {attachments.length} files extracted from execution steps. {traceAttachments.length > 0 ? `${traceAttachments.length} Playwright trace artifact(s) can be previewed inside the platform.` : 'No Playwright trace artifacts detected.'}
+          {attachments.length} files from the result and its steps. {traceAttachments.length > 0 ? `${traceAttachments.length} Playwright trace artifact(s) detected.` : 'No Playwright trace artifacts detected.'}
         </p>
       </div>
 
@@ -1012,7 +1027,9 @@ export function AttachmentList({
       <DetailSection title="All Files">
         <div className="space-y-2">
           {attachments.map((attachment) => {
-            const inlinePreview = inlinePreviews[attachment.id]
+            // Traces open in the section above; a second preview here would load the viewer twice.
+            const isTrace = isTraceAttachment(attachment)
+            const inlinePreview = isTrace ? null : inlinePreviews[attachment.id]
             return (
               <div className="space-y-2 rounded-lg border border-[rgb(var(--app-line))] bg-white/80 px-3 py-2" key={attachment.id}>
                 <div className="flex items-center justify-between gap-3">
@@ -1021,7 +1038,7 @@ export function AttachmentList({
                     <p className="text-[10px] text-[rgb(var(--app-muted))]">{attachment.type}</p>
                   </div>
                   <div className="flex shrink-0 gap-2">
-                    {isPreviewableAttachment(attachment) ? (
+                    {!isTrace && isPreviewableAttachment(attachment) ? (
                       <>
                         <Button onClick={() => void onToggleInlineAttachmentPreview(attachment)} size="sm" type="button" variant="outline">
                           {inlinePreview ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
@@ -1068,8 +1085,6 @@ function ResultDetail({
 }) {
   const { apiClient } = useRuntime()
   const [frontendExtensions, setFrontendExtensions] = useState<LoadedFrontendExtension[]>([])
-  const capabilitiesQuery = useQuery(getCapabilitiesQueryOptions(apiClient))
-  const licenseConfigQuery = useQuery(getAiLicenseConfigQueryOptions(apiClient))
   useEffect(() => {
     let active = true
     loadFrontendExtensions().then((extensions) => { if (active) setFrontendExtensions(extensions) }).catch(() => { if (active) setFrontendExtensions([]) })
@@ -1077,10 +1092,7 @@ function ResultDetail({
   }, [])
   const [requestedTab, setRequestedTab] = useState<DetailTab>('overview')
   const paramEntries = getParamEntries(result)
-  const hasStoredProConfig = licenseConfigQuery.data?.mode === 'pro_self_hosted' && licenseConfigQuery.data?.hasStoredLicense === true
-  const isProLicensed = Boolean(capabilitiesQuery.data?.licensed) || hasStoredProConfig
   const detailContributions = resultDetailContributions(frontendExtensions)
-    .filter((contribution) => isFrontendContributionEntitled(contribution.requiredEntitlement, isProLicensed, capabilitiesQuery.data?.bundledEntitlements))
   const contributionIds = new Set(detailContributions.map((contribution) => `extension:${contribution.id}`))
   const tab = requestedTab !== 'overview' && !['attachments', 'history', 'retries', 'steps'].includes(requestedTab) && !contributionIds.has(requestedTab)
     ? 'overview'

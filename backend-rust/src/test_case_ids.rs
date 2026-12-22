@@ -6,6 +6,7 @@ use axum::{
 };
 use serde_json::Value;
 use std::collections::HashMap;
+use tokio_postgres::{Error, GenericClient};
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,7 +63,32 @@ pub async fn observe_test_case_id(
         .as_ref()
         .filter(|v| !v.is_empty())
         .map(|v| v.trim());
-    let row = writer.query_one(r#"
+    let owner = observe(&**writer, &project_id, id, identity, name)
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Unable to observe test case ID".into(),
+            )
+        })?;
+    Ok(Json(
+        serde_json::json!({ "status": if owner == identity { "claimed" } else { "conflict" }, "ownerIdentity": owner }),
+    ))
+}
+
+/// Notes that a report has a test with this id and returns the identity of the
+/// test that owns the id. Another identity than the given one is a conflict.
+///
+/// The caller passes trimmed values that fit the columns: digits for `id`.
+pub(crate) async fn observe(
+    db: &(impl GenericClient + Sync),
+    project: &str,
+    id: &str,
+    identity: &str,
+    name: Option<&str>,
+) -> Result<String, Error> {
+    let row = db.query_one(r#"
       INSERT INTO test_case_id_registry ("projectId", "testCaseId", "testIdentity", "testName", status, "claimedAt", "lastSeenAt", "conflictCount")
       VALUES ($1, $2, $3, $4, 'claimed', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
       ON CONFLICT ("projectId", "testCaseId") DO UPDATE SET
@@ -76,11 +102,8 @@ pub async fn observe_test_case_id(
         "lastConflictAt" = CASE WHEN test_case_id_registry."testIdentity" = $3 THEN test_case_id_registry."lastConflictAt" ELSE CURRENT_TIMESTAMP END,
         "updatedAt" = CURRENT_TIMESTAMP
       RETURNING "testIdentity" AS owner
-    "#, &[&project_id, &id, &identity, &name]).await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Unable to observe test case ID".into()))?;
-    let owner: String = row.get("owner");
-    Ok(Json(
-        serde_json::json!({ "status": if owner == identity { "claimed" } else { "conflict" }, "ownerIdentity": owner }),
-    ))
+    "#, &[&project, &id, &identity, &name]).await?;
+    Ok(row.get("owner"))
 }
 
 pub async fn reserve_test_case_id(
@@ -108,26 +131,78 @@ pub async fn reserve_test_case_id(
             "Writer is disabled".into(),
         )
     })?;
-    let failure = || {
-        ApiError(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INTERNAL_ERROR",
-            "Unable to reserve test case ID".into(),
-        )
-    };
     let identity = input.test_identity.trim();
     let name = input
         .test_name
         .as_ref()
         .filter(|v| !v.is_empty())
         .map(|v| v.trim());
+    let reservation = reserve(&**writer, &project_id, identity, name, &input.reserved_by)
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Unable to reserve test case ID".into(),
+            )
+        })?;
+    Ok(Json(reservation))
+}
+
+/// Gives the next free number of the project to a test and returns the row.
+/// The caller passes trimmed values that fit the columns.
+pub(crate) async fn reserve(
+    db: &(impl GenericClient + Sync),
+    project: &str,
+    identity: &str,
+    name: Option<&str>,
+    reserved_by: &str,
+) -> Result<Value, Error> {
     loop {
-        let row = writer.query_one("INSERT INTO test_case_id_sequence (\"projectId\", \"nextValue\") VALUES ($1, 2) ON CONFLICT (\"projectId\") DO UPDATE SET \"nextValue\" = test_case_id_sequence.\"nextValue\" + 1 RETURNING (\"nextValue\" - 1)::text AS id", &[&project_id]).await.map_err(|_| failure())?;
-        let id: String = row.get("id");
-        let inserted = writer.query_opt("INSERT INTO test_case_id_registry (\"projectId\", \"testCaseId\", \"testIdentity\", \"testName\", status, \"reservedBy\", \"lastSeenAt\", \"conflictCount\", \"createdAt\", \"updatedAt\") VALUES ($1, $2, $3, $4, 'reserved', $5, CURRENT_TIMESTAMP, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) ON CONFLICT (\"projectId\", \"testCaseId\") DO NOTHING RETURNING to_json(test_case_id_registry) AS payload", &[&project_id, &id, &identity, &name, &input.reserved_by]).await.map_err(|_| failure())?;
+        let row = db
+            .query_one(
+                r#"
+            INSERT INTO test_case_id_sequence ("projectId", "nextValue") VALUES ($1, 2)
+            ON CONFLICT ("projectId") DO UPDATE SET "nextValue" = test_case_id_sequence."nextValue" + 1
+            RETURNING "nextValue" - 1 AS id
+        "#,
+                &[&project],
+            )
+            .await?;
+        let id: i64 = row.get("id");
+        let inserted = db
+            .query_opt(
+                r#"
+            INSERT INTO test_case_id_registry ("projectId", "testCaseId", "testIdentity", "testName", status,
+                "reservedBy", "lastSeenAt", "conflictCount", "createdAt", "updatedAt")
+            VALUES ($1, $2, $3, $4, 'reserved', $5, CURRENT_TIMESTAMP, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ON CONFLICT ("projectId", "testCaseId") DO NOTHING
+            RETURNING to_json(test_case_id_registry) AS payload
+        "#,
+                &[&project, &id.to_string(), &identity, &name, &reserved_by],
+            )
+            .await?;
         if let Some(row) = inserted {
-            return Ok(Json(row.get("payload")));
+            return Ok(row.get("payload"));
         }
+        // Reports have brought their own numbers. There can be thousands in a
+        // row, so go to the first gap after them.
+        db.execute(
+            r#"
+            WITH taken AS (
+                SELECT "testCaseId"::bigint AS id FROM test_case_id_registry
+                WHERE "projectId" = $1 AND "testCaseId" ~ '^[1-9][0-9]{0,17}$'
+            ), gap AS (
+                SELECT min(id) + 1 AS id FROM taken
+                WHERE id >= $2 AND NOT EXISTS (SELECT 1 FROM taken AS next WHERE next.id = taken.id + 1)
+            )
+            UPDATE test_case_id_sequence AS sequence
+            SET "nextValue" = GREATEST(sequence."nextValue", gap.id)
+            FROM gap WHERE sequence."projectId" = $1
+        "#,
+            &[&project, &id],
+        )
+        .await?;
     }
 }
 
@@ -164,9 +239,34 @@ pub async fn get_test_case_ids(
             "Rust read capacity is full".into(),
         )
     })?;
-    let row = state.db.query_one(
-        "SELECT COALESCE(json_agg(to_json(r) ORDER BY r.\"updatedAt\" DESC, r.id ASC), '[]'::json) AS payload FROM test_case_id_registry r WHERE r.\"projectId\" = $1 AND ($2::text = '' OR r.status = $2)",
-        &[&project_id, &status],
-    ).await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Unable to list test case IDs".into()))?;
-    Ok(Json(row.get("payload")))
+    let ids = fetch_ids(&*state.db, &project_id, status)
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Unable to list test case IDs".into(),
+            )
+        })?;
+    Ok(Json(ids))
+}
+
+/// Lists the ids of a project, the last changed first. An empty `status` means
+/// all of them.
+pub(crate) async fn fetch_ids(
+    db: &(impl GenericClient + Sync),
+    project: &str,
+    status: &str,
+) -> Result<Value, Error> {
+    let row = db
+        .query_one(
+            r#"
+        SELECT COALESCE(json_agg(to_json(r) ORDER BY r."updatedAt" DESC, r.id ASC), '[]'::json) AS payload
+        FROM test_case_id_registry AS r
+        WHERE r."projectId" = $1 AND ($2::text = '' OR r.status = $2)
+    "#,
+            &[&project, &status],
+        )
+        .await?;
+    Ok(row.get("payload"))
 }

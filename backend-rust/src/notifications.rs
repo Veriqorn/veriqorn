@@ -6,6 +6,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::Value;
+use tokio_postgres::{Error, GenericClient};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,7 +48,32 @@ pub async fn list_history(
             "Rust read capacity is full".into(),
         )
     })?;
-    let rows = state.db.query(r#"
+    let history = read_history(
+        &*state.db,
+        &project,
+        &filters.status,
+        &filters.run_id,
+        filters.limit,
+    )
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Unable to read notification history".into(),
+        )
+    })?;
+    Ok(Json(Value::Array(history)))
+}
+
+pub(crate) async fn read_history(
+    db: &(impl GenericClient + Sync),
+    project: &str,
+    status: &Option<String>,
+    run_id: &Option<i32>,
+    limit: i64,
+) -> Result<Vec<Value>, Error> {
+    let rows = db.query(r#"
         SELECT jsonb_build_object(
             'id', id, 'projectId', "projectId", 'event', event,
             'destinationId', "destinationId", 'destinationType', "destinationType", 'status', status,
@@ -57,13 +83,9 @@ pub async fn list_history(
         ) AS payload FROM notification_delivery
         WHERE "projectId" = $1 AND ($2::text IS NULL OR status = $2)
           AND ($3::integer IS NULL OR "runId" = $3)
-        ORDER BY "createdAt" DESC LIMIT $4
-    "#, &[&project, &filters.status, &filters.run_id, &filters.limit]).await.map_err(|_| ApiError(
-        StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Unable to read notification history".into(),
-    ))?;
-    Ok(Json(Value::Array(
-        rows.into_iter().map(|row| row.get("payload")).collect(),
-    )))
+        ORDER BY "createdAt" DESC, id DESC LIMIT $4
+    "#, &[&project, status, run_id, &limit]).await?;
+    Ok(rows.into_iter().map(|row| row.get("payload")).collect())
 }
 
 pub async fn create_delivery(
@@ -98,7 +120,24 @@ pub async fn create_delivery(
             "Writer is disabled".into(),
         )
     })?;
-    writer.execute(r#"
+    insert_delivery(&**writer, &project, &input)
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Unable to save notification delivery".into(),
+            )
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn insert_delivery(
+    db: &(impl GenericClient + Sync),
+    project: &str,
+    input: &Value,
+) -> Result<(), Error> {
+    db.execute(r#"
         INSERT INTO notification_delivery ("projectId", event, "destinationId", "destinationType", status,
             attempt, "dedupeKey", "runId", "responseCode", "requestPayload", "responseBody", "errorMessage", "triggeredBy", "deliveredAt")
         VALUES ($2, ($1::jsonb)->>'event', ($1::jsonb)->>'destinationId', ($1::jsonb)->>'destinationType', ($1::jsonb)->>'status',
@@ -106,10 +145,8 @@ pub async fn create_delivery(
             (($1::jsonb)->>'responseCode')::integer, ($1::jsonb)->>'requestPayload', ($1::jsonb)->>'responseBody',
             ($1::jsonb)->>'errorMessage', COALESCE(($1::jsonb)->>'triggeredBy', 'run-completion'),
             (($1::jsonb)->>'deliveredAt')::timestamptz AT TIME ZONE (($1::jsonb)->>'timeZone'))
-    "#, &[&input, &project]).await.map_err(|_| ApiError(
-        StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Unable to save notification delivery".into(),
-    ))?;
-    Ok(StatusCode::NO_CONTENT)
+    "#, &[input, &project]).await?;
+    Ok(())
 }
 
 fn authorize_rules(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
@@ -146,22 +183,27 @@ pub async fn get_rules(
             "Rust read capacity is full".into(),
         )
     })?;
-    let key = format!("notification:rules:{project}");
-    let row = state
-        .db
-        .query_opt("SELECT value FROM settings WHERE key = $1", &[&key])
-        .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "INTERNAL_ERROR",
-                "Unable to read notification rules".into(),
-            )
-        })?;
-    let value: Option<String> = row.map(|row| row.get(0));
+    let value = read_rules(&*state.db, &project).await.map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Unable to read notification rules".into(),
+        )
+    })?;
     Ok(Json(
         serde_json::json!({"projectId": project, "value": value}),
     ))
+}
+
+pub(crate) async fn read_rules(
+    db: &(impl GenericClient + Sync),
+    project: &str,
+) -> Result<Option<String>, Error> {
+    let key = format!("notification:rules:{project}");
+    let row = db
+        .query_opt("SELECT value FROM settings WHERE key = $1", &[&key])
+        .await?;
+    Ok(row.map(|row| row.get(0)))
 }
 
 #[derive(Deserialize)]
@@ -192,22 +234,31 @@ pub async fn set_rules(
             "Writer is disabled".into(),
         )
     })?;
-    let key = format!("notification:rules:{project}");
-    let failure = |_| {
-        ApiError(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INTERNAL_ERROR",
-            "Unable to save notification rules".into(),
-        )
-    };
-    writer
-        .execute(
-            "INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-            &[&key, &input.value],
-        )
+    write_rules(&**writer, &project, &input.value)
         .await
-        .map_err(failure)?;
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Unable to save notification rules".into(),
+            )
+        })?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn write_rules(
+    db: &(impl GenericClient + Sync),
+    project: &str,
+    value: &str,
+) -> Result<(), Error> {
+    let key = format!("notification:rules:{project}");
+    db.execute(
+        r#"INSERT INTO settings (key, value) VALUES ($1, $2)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = now()"#,
+        &[&key, &value],
+    )
+    .await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -219,7 +270,8 @@ pub struct EventRequest {
     broken: f64,
 }
 
-fn choose_event(events: &[String], failed: f64, broken: f64) -> Option<&'static str> {
+/// Picks the event of a completed run from those that the rules want.
+pub(crate) fn choose_event(events: &[String], failed: f64, broken: f64) -> Option<&'static str> {
     let specific = if broken > 0.0 {
         "run-broken"
     } else if failed > 0.0 {
@@ -297,20 +349,21 @@ mod event_tests {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageInput {
-    project_id: String,
-    event: String,
-    name: String,
-    status: String,
-    passed: String,
-    total: String,
-    failed: String,
-    broken: String,
-    skipped: String,
-    branch: Option<String>,
-    environment: Option<String>,
+    pub(crate) project_id: String,
+    pub(crate) event: String,
+    pub(crate) name: String,
+    pub(crate) status: String,
+    pub(crate) passed: String,
+    pub(crate) total: String,
+    pub(crate) failed: String,
+    pub(crate) broken: String,
+    pub(crate) skipped: String,
+    pub(crate) branch: Option<String>,
+    pub(crate) environment: Option<String>,
 }
 
-fn message_text(input: &MessageInput) -> Option<(String, String)> {
+/// The title and the text of a summary.
+pub(crate) fn message_text(input: &MessageInput) -> Option<(String, String)> {
     let prefix = match input.event.as_str() {
         "run-failed" => "Test run failed",
         "run-broken" => "Test run has broken tests",

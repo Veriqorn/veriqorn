@@ -6,6 +6,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_postgres::{Error, GenericClient};
 
 const ACTOR_PERMISSIONS: &str = r#"
 WITH permissions AS MATERIALIZED (
@@ -71,6 +72,29 @@ pub(super) async fn assign(
         MembershipRole::Maintainer => "maintainer",
         MembershipRole::Viewer => "viewer",
     };
+    let (outcome, member) = save_member(
+        writer(&state)?,
+        &project,
+        input.actor_id,
+        input.user_id,
+        role,
+    )
+    .await
+    .map_err(write_failed)?;
+    Ok(Json(
+        json!({"projectId": project, "userId": input.user_id, "outcome": outcome, "member": member}),
+    ))
+}
+
+/// Adds a member or changes the role, with the actor's rights checked in the
+/// same statement. The outcome is `saved`, `forbidden` or `user_not_found`.
+pub(crate) async fn save_member(
+    client: &impl GenericClient,
+    project: &str,
+    actor_id: i32,
+    user_id: i32,
+    role: &str,
+) -> Result<(String, Option<Value>), Error> {
     let sql = format!(
         r#"{ACTOR_PERMISSIONS},
         saved AS (
@@ -96,15 +120,10 @@ pub(super) async fn assign(
                         JOIN public.project AS project ON project.id = saved."projectId")
     "#
     );
-    let row = writer(&state)?
-        .query_one(&sql, &[&project, &input.user_id, &input.actor_id, &role])
-        .await
-        .map_err(write_failed)?;
-    let outcome: String = row.get(0);
-    let member: Option<Value> = row.get(1);
-    Ok(Json(
-        json!({"projectId": project, "userId": input.user_id, "outcome": outcome, "member": member}),
-    ))
+    let row = client
+        .query_one(&sql, &[&project, &user_id, &actor_id, &role])
+        .await?;
+    Ok((row.get(0), row.get(1)))
 }
 
 pub(super) async fn remove(
@@ -114,6 +133,22 @@ pub(super) async fn remove(
     Json(input): Json<Removal>,
 ) -> Result<Json<Value>, ApiError> {
     require_internal_token(&state.token, &headers)?;
+    let outcome = delete_member(writer(&state)?, &project, input.actor_id, input.user_id)
+        .await
+        .map_err(write_failed)?;
+    Ok(Json(
+        json!({"projectId": project, "userId": input.user_id, "outcome": outcome}),
+    ))
+}
+
+/// Removes a member, with the actor's rights checked in the same statement.
+/// The outcome is `removed`, `forbidden` or `member_not_found`.
+pub(crate) async fn delete_member(
+    client: &impl GenericClient,
+    project: &str,
+    actor_id: i32,
+    user_id: i32,
+) -> Result<String, Error> {
     let sql = format!(
         r#"{ACTOR_PERMISSIONS},
         removed AS (
@@ -129,12 +164,8 @@ pub(super) async fn remove(
             ELSE 'member_not_found' END
     "#
     );
-    let row = writer(&state)?
-        .query_one(&sql, &[&project, &input.user_id, &input.actor_id])
-        .await
-        .map_err(write_failed)?;
-    let outcome: String = row.get(0);
-    Ok(Json(
-        json!({"projectId": project, "userId": input.user_id, "outcome": outcome}),
-    ))
+    let row = client
+        .query_one(&sql, &[&project, &user_id, &actor_id])
+        .await?;
+    Ok(row.get(0))
 }

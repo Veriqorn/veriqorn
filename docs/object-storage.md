@@ -1,8 +1,6 @@
 # MinIO and Amazon S3 storage
 
 Administrators can configure object storage under **Settings > Storage**.
-The feature belongs to Community Core and is also available in Enterprise
-images based on a Core version containing it.
 
 ## Setup
 
@@ -82,12 +80,7 @@ docker compose -f docker-compose.yml -f compose.s3.yml up -d
 
 This starts the application without a MinIO dependency. Before an administrator
 activates a connection, attachments are kept in PostgreSQL. The overlay is
-included in subsequent in-app updates. For Enterprise, apply
-`compose.enterprise.yml` before `compose.s3.yml`, and set:
-
-```dotenv
-UPDATE_COMPOSE_FILES=/install/docker-compose.yml,/install/compose.enterprise.yml,/install/compose.s3.yml
-```
+included in subsequent in-app updates.
 
 Do not apply the S3-only overlay to an existing MinIO installation until its
 referenced files have been migrated. Activating S3 in the UI does not stop the

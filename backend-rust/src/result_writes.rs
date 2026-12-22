@@ -8,21 +8,27 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_postgres::{Error, GenericClient, ToStatement};
+use uuid::Uuid;
 
+/// A new test result. The times are ISO times, and `time_zone` is the zone that
+/// the timestamp columns of the database are in. `status` is `passed`, `failed`,
+/// `broken` or `skipped`; the database refuses anything else.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultInput {
-    project_id: String,
-    run_id: i32,
-    id: String,
-    uuid: String,
-    name: String,
-    status: String,
-    start_time: String,
-    end_time: String,
-    labels_json: String,
-    parameters_json: Option<String>,
-    time_zone: String,
+    pub(crate) project_id: String,
+    pub(crate) run_id: i32,
+    pub(crate) id: String,
+    /// The same test keeps it from run to run, and its retries share it.
+    pub(crate) uuid: String,
+    pub(crate) name: String,
+    pub(crate) status: String,
+    pub(crate) start_time: String,
+    pub(crate) end_time: String,
+    pub(crate) labels_json: String,
+    pub(crate) parameters_json: Option<String>,
+    pub(crate) time_zone: String,
 }
 
 pub async fn create_result(
@@ -32,20 +38,57 @@ pub async fn create_result(
     Json(input): Json<ResultInput>,
 ) -> Result<Json<Value>, ApiError> {
     let writer = scoped_writer(&state, &headers, &project, &input.project_id)?;
-    let row = writer.query_opt(r#"INSERT INTO test_result (id, uuid, name, status, "startTime", "endTime", labels, parameters, "testRunId")
-      SELECT $1::text::uuid, $2::text::uuid, $3, $4::text::test_result_status_enum, $5::text::timestamptz AT TIME ZONE $7, $6::text::timestamptz AT TIME ZONE $7, $8::text::json, $9::text::json, run.id
-      FROM test_run run WHERE run.id = $10 AND (run."projectId" = $11 OR ($11 = 'default' AND run."projectId" IS NULL)) RETURNING id::text"#,
-      &[&input.id, &input.uuid, &input.name, &input.status, &input.start_time, &input.end_time, &input.time_zone, &input.labels_json, &input.parameters_json, &input.run_id, &project]).await
-      .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Unable to save Allure result".into()))?;
-    let row = row.ok_or_else(|| {
-        ApiError(
-            StatusCode::NOT_FOUND,
-            "RUN_NOT_FOUND",
-            "Run not found".into(),
-        )
-    })?;
-    let id: String = row.get(0);
+    let id = insert_result(writer, &input)
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Unable to save Allure result".into(),
+            )
+        })?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                "RUN_NOT_FOUND",
+                "Run not found".into(),
+            )
+        })?;
     Ok(Json(json!({"projectId": project, "id": id})))
+}
+
+/// Writes a result and returns its id, or `None` when the project has no such run.
+pub(crate) async fn insert_result(
+    db: &(impl GenericClient + Sync),
+    result: &ResultInput,
+) -> Result<Option<String>, Error> {
+    let row = db
+        .query_opt(
+            r#"
+        INSERT INTO test_result (id, uuid, name, status, "startTime", "endTime", labels, parameters, "testRunId")
+        SELECT $1::text::uuid, $2::text::uuid, $3, $4::text::test_result_status_enum,
+            $5::text::timestamptz AT TIME ZONE $7, $6::text::timestamptz AT TIME ZONE $7,
+            $8::text::json, $9::text::json, run.id
+        FROM test_run AS run
+        WHERE run.id = $10 AND (run."projectId" = $11 OR ($11 = 'default' AND run."projectId" IS NULL))
+        RETURNING id::text
+    "#,
+            &[
+                &result.id,
+                &result.uuid,
+                &result.name,
+                &result.status,
+                &result.start_time,
+                &result.end_time,
+                &result.time_zone,
+                &result.labels_json,
+                &result.parameters_json,
+                &result.run_id,
+                &result.project_id,
+            ],
+        )
+        .await?;
+    Ok(row.map(|row| row.get(0)))
 }
 
 fn scoped_writer<'a>(
@@ -82,21 +125,22 @@ fn scoped_writer<'a>(
     })
 }
 
+/// A new step of a result. The parent must be a step of the same result.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepInput {
-    project_id: String,
-    run_id: i32,
-    result_id: String,
-    parent_step_id: Option<String>,
-    name: String,
-    status: String,
-    stage: String,
-    start_time: String,
-    end_time: String,
-    status_details_json: Option<String>,
-    parameters_json: Option<String>,
-    time_zone: String,
+    pub(crate) project_id: String,
+    pub(crate) run_id: i32,
+    pub(crate) result_id: String,
+    pub(crate) parent_step_id: Option<String>,
+    pub(crate) name: String,
+    pub(crate) status: String,
+    pub(crate) stage: String,
+    pub(crate) start_time: String,
+    pub(crate) end_time: String,
+    pub(crate) status_details_json: Option<String>,
+    pub(crate) parameters_json: Option<String>,
+    pub(crate) time_zone: String,
 }
 
 pub async fn create_step(
@@ -106,12 +150,34 @@ pub async fn create_step(
     Json(input): Json<StepInput>,
 ) -> Result<Json<Value>, ApiError> {
     let writer = scoped_writer(&state, &headers, &project, &input.project_id)?;
-    let row = writer.query_opt(r#"
+    let id = insert_step(writer, &input)
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Unable to save Allure step".into(),
+            )
+        })?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                "ALLURE_STEP_PARENT_NOT_FOUND",
+                "Result or parent step not found".into(),
+            )
+        })?;
+    Ok(Json(
+        json!({"projectId": project, "resultId": input.result_id, "id": id}),
+    ))
+}
+
+pub(crate) const INSERT_STEP: &str = r#"
         INSERT INTO test_step (
-            name, status, stage, "startTime", "endTime", "statusDetails", parameters,
+            id, name, status, stage, "startTime", "endTime", "statusDetails", parameters,
             "parentStepId", "testResultId"
         )
-        SELECT $1, $2, $3, $4::text::timestamptz AT TIME ZONE $6, $5::text::timestamptz AT TIME ZONE $6,
+        SELECT $13::text::uuid, $1, $2, $3,
+            $4::text::timestamptz AT TIME ZONE $6, $5::text::timestamptz AT TIME ZONE $6,
             $7::text::json, $8::text::json, parent.id, result.id
         FROM test_result AS result
         JOIN test_run AS run ON run.id = result."testRunId"
@@ -120,21 +186,145 @@ pub async fn create_step(
           AND (run."projectId" = $12 OR ($12 = 'default' AND run."projectId" IS NULL))
           AND ($9::text IS NULL OR parent.id IS NOT NULL)
         RETURNING id::text
-    "#, &[
-        &input.name, &input.status, &input.stage, &input.start_time, &input.end_time, &input.time_zone,
-        &input.status_details_json, &input.parameters_json, &input.parent_step_id, &input.result_id, &input.run_id, &project,
-    ]).await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Unable to save Allure step".into()))?;
-    let row = row.ok_or_else(|| {
-        ApiError(
-            StatusCode::NOT_FOUND,
-            "ALLURE_STEP_PARENT_NOT_FOUND",
-            "Result or parent step not found".into(),
+    "#;
+
+/// Writes a step and returns its id, or `None` when the project has no such
+/// result or the result has no such parent.
+///
+/// Steps that start in the same millisecond are shown in the order of their ids.
+/// The ids of one process grow, so write the steps in the order of the report.
+pub(crate) async fn insert_step(
+    db: &(impl GenericClient + Sync),
+    step: &StepInput,
+) -> Result<Option<String>, Error> {
+    insert_step_with(db, INSERT_STEP, step).await
+}
+
+/// [`insert_step`] with [`INSERT_STEP`] as a prepared statement, for many rows.
+pub(crate) async fn insert_step_with(
+    db: &(impl GenericClient + Sync),
+    statement: &(impl ToStatement + ?Sized + Sync + Send),
+    step: &StepInput,
+) -> Result<Option<String>, Error> {
+    let row = db
+        .query_opt(
+            statement,
+            &[
+                &step.name,
+                &step.status,
+                &step.stage,
+                &step.start_time,
+                &step.end_time,
+                &step.time_zone,
+                &step.status_details_json,
+                &step.parameters_json,
+                &step.parent_step_id,
+                &step.result_id,
+                &step.run_id,
+                &step.project_id,
+                &Uuid::now_v7().to_string(),
+            ],
         )
-    })?;
-    let id: String = row.get(0);
-    Ok(Json(
-        json!({"projectId": project, "resultId": input.result_id, "id": id}),
-    ))
+        .await?;
+    Ok(row.map(|row| row.get(0)))
+}
+
+/// A row of `test_attachment`. The file belongs to a result, and to one of its
+/// steps when there is a `step_id`.
+pub(crate) struct NewAttachment<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) project_id: &'a str,
+    pub(crate) run_id: i32,
+    pub(crate) result_id: &'a str,
+    pub(crate) step_id: Option<&'a str>,
+    pub(crate) name: &'a str,
+    pub(crate) content_type: &'a str,
+    /// The name of the file in the report.
+    pub(crate) source: &'a str,
+    /// Empty while the report names a file that has not arrived.
+    pub(crate) content: AttachmentContent<'a>,
+}
+
+/// The content columns of `test_attachment`: the bytes, or the place of the
+/// object that has them.
+pub(crate) struct AttachmentContent<'a> {
+    pub(crate) bytes: Option<&'a [u8]>,
+    /// `database`, `minio` or `s3`.
+    pub(crate) storage_type: &'a str,
+    pub(crate) connection_id: Option<&'a str>,
+    pub(crate) bucket: Option<&'a str>,
+    pub(crate) object_key: Option<&'a str>,
+    pub(crate) size: Option<i32>,
+    /// SHA-256 in hex.
+    pub(crate) checksum: Option<&'a str>,
+}
+
+impl Default for AttachmentContent<'_> {
+    fn default() -> Self {
+        Self {
+            bytes: None,
+            storage_type: "database",
+            connection_id: None,
+            bucket: None,
+            object_key: None,
+            size: None,
+            checksum: None,
+        }
+    }
+}
+
+pub(crate) const INSERT_ATTACHMENT: &str = r#"
+        INSERT INTO public.test_attachment (id, name, type, source, content, "testResultId", "stepId",
+            "storageType", "storageConnectionId", "storageBucket", "objectKey", size, checksum)
+        SELECT $1::text::uuid, $2, $3, $4, $5, result.id, step.id, $6, $7, $8, $9, $10, $11
+        FROM public.test_result AS result
+        JOIN public.test_run AS run ON run.id = result."testRunId"
+        LEFT JOIN public.test_step AS step ON step.id = $15::text::uuid AND step."testResultId" = result.id
+        WHERE result.id = $12::text::uuid AND run.id = $13
+          AND (run."projectId" = $14 OR ($14 = 'default' AND run."projectId" IS NULL))
+          AND ($15::text IS NULL OR step.id IS NOT NULL)
+        RETURNING id::text
+    "#;
+
+/// Writes the row of an attachment and returns its id, or `None` when the project
+/// has no such result or the result has no such step.
+pub(crate) async fn insert_attachment(
+    db: &(impl GenericClient + Sync),
+    attachment: &NewAttachment<'_>,
+) -> Result<Option<String>, Error> {
+    insert_attachment_with(db, INSERT_ATTACHMENT, attachment).await
+}
+
+/// [`insert_attachment`] with [`INSERT_ATTACHMENT`] as a prepared statement, for many rows.
+pub(crate) async fn insert_attachment_with(
+    db: &(impl GenericClient + Sync),
+    statement: &(impl ToStatement + ?Sized + Sync + Send),
+    attachment: &NewAttachment<'_>,
+) -> Result<Option<String>, Error> {
+    let content = &attachment.content;
+    let row = db
+        .query_opt(
+            statement,
+            &[
+                &attachment.id,
+                &attachment.name,
+                &attachment.content_type,
+                &attachment.source,
+                &content.bytes,
+                &content.storage_type,
+                &content.connection_id,
+                &content.bucket,
+                &content.object_key,
+                &content.size,
+                &content.checksum,
+                &attachment.result_id,
+                &attachment.run_id,
+                &attachment.project_id,
+                &attachment.step_id,
+            ],
+        )
+        .await?;
+    Ok(row.map(|row| row.get(0)))
 }
 
 #[derive(Deserialize)]
@@ -165,28 +355,62 @@ pub async fn create_attachment_reference(
     Json(input): Json<AttachmentReference>,
 ) -> Result<Json<Value>, ApiError> {
     let writer = scoped_writer(&state, &headers, &project, &input.project_id)?;
-    let insert = match input.storage_mode {
+    let id = match input.storage_mode {
         AttachmentStorageMode::TestAttachment => {
-            r#"INSERT INTO test_attachment (name, type, source, "storageType", "stepId", "testResultId")
-               SELECT $1, $2, $3, 'database', step.id, result.id"#
+            let attachment = NewAttachment {
+                id: &Uuid::now_v7().to_string(),
+                project_id: &project,
+                run_id: input.run_id,
+                result_id: &input.result_id,
+                step_id: Some(&input.step_id),
+                name: &input.name,
+                content_type: &input.content_type,
+                source: &input.source,
+                content: AttachmentContent::default(),
+            };
+            insert_attachment(writer, &attachment).await
         }
         AttachmentStorageMode::TestStepAttachment => {
-            r#"INSERT INTO test_step_attachment (name, type, source, "stepId")
-               SELECT $1, $2, $3, step.id"#
+            insert_step_attachment(writer, &project, &input).await
         }
-    };
-    let sql = format!(
-        r#"{insert}
+    }
+    .map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Unable to save Allure attachment reference".into(),
+        )
+    })?
+    .ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "ALLURE_STEP_NOT_FOUND",
+            "Step not found".into(),
+        )
+    })?;
+    Ok(Json(json!({
+        "projectId": project, "resultId": input.result_id, "stepId": input.step_id, "id": id,
+    })))
+}
+
+/// Writes to the table of old installations. New files go to `test_attachment`.
+async fn insert_step_attachment(
+    db: &(impl GenericClient + Sync),
+    project: &str,
+    input: &AttachmentReference,
+) -> Result<Option<String>, Error> {
+    let row = db
+        .query_opt(
+            r#"
+        INSERT INTO test_step_attachment (name, type, source, "stepId")
+        SELECT $1, $2, $3, step.id
         FROM test_step AS step
         JOIN test_result AS result ON result.id = step."testResultId"
         JOIN test_run AS run ON run.id = result."testRunId"
         WHERE step.id = $4::text::uuid AND result.id = $5::text::uuid AND run.id = $6
           AND (run."projectId" = $7 OR ($7 = 'default' AND run."projectId" IS NULL))
-        RETURNING id::text"#
-    );
-    let row = writer
-        .query_opt(
-            &sql,
+        RETURNING id::text
+    "#,
             &[
                 &input.name,
                 &input.content_type,
@@ -197,25 +421,8 @@ pub async fn create_attachment_reference(
                 &project,
             ],
         )
-        .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "INTERNAL_ERROR",
-                "Unable to save Allure attachment reference".into(),
-            )
-        })?
-        .ok_or_else(|| {
-            ApiError(
-                StatusCode::NOT_FOUND,
-                "ALLURE_STEP_NOT_FOUND",
-                "Step not found".into(),
-            )
-        })?;
-    let id: String = row.get(0);
-    Ok(Json(json!({
-        "projectId": project, "resultId": input.result_id, "stepId": input.step_id, "id": id,
-    })))
+        .await?;
+    Ok(row.map(|row| row.get(0)))
 }
 
 #[derive(Deserialize)]
@@ -458,22 +665,41 @@ pub async fn create_result_attachment(
     if input.size < 0 || !valid_checksum(&input.checksum) {
         return Err(invalid_content());
     }
-    let row = writer.query_opt(r#"
-        INSERT INTO public.test_attachment (id, name, type, source, content, "testResultId", "storageType",
-            "storageConnectionId", "storageBucket", "objectKey", size, checksum)
-        SELECT $1::text::uuid, $2, $3, $4, $5, result.id, $6, $7, $8, $9, $10, $11
-        FROM public.test_result AS result JOIN public.test_run AS run ON run.id = result."testRunId"
-        WHERE result.id = $12::text::uuid AND run.id = $13
-          AND (run."projectId" = $14 OR ($14 = 'default' AND run."projectId" IS NULL))
-        RETURNING id::text
-    "#, &[
-        &input.attachment_id, &input.name, &input.content_type, &input.source, &content, &storage_type,
-        &input.storage_connection_id, &input.storage_bucket, &input.object_key, &input.size,
-        &input.checksum, &input.result_id, &input.run_id, &project,
-    ]).await.map_err(|_| ApiError(
-        StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Unable to save Allure result attachment".into(),
-    ))?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "ALLURE_RESULT_NOT_FOUND", "Result not found".into()))?;
-    let id: String = row.get(0);
+    let attachment = NewAttachment {
+        id: &input.attachment_id,
+        project_id: &project,
+        run_id: input.run_id,
+        result_id: &input.result_id,
+        step_id: None,
+        name: &input.name,
+        content_type: &input.content_type,
+        source: &input.source,
+        content: AttachmentContent {
+            bytes: content.as_deref(),
+            storage_type,
+            connection_id: input.storage_connection_id.as_deref(),
+            bucket: input.storage_bucket.as_deref(),
+            object_key: input.object_key.as_deref(),
+            size: Some(input.size),
+            checksum: Some(&input.checksum),
+        },
+    };
+    let id = insert_attachment(writer, &attachment)
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Unable to save Allure result attachment".into(),
+            )
+        })?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                "ALLURE_RESULT_NOT_FOUND",
+                "Result not found".into(),
+            )
+        })?;
     Ok(Json(
         json!({"projectId": project, "runId": input.run_id, "resultId": input.result_id, "id": id}),
     ))

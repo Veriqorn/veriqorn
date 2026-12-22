@@ -42,7 +42,7 @@ fn basename(path: &str) -> String {
     normalized.rsplit('/').next().unwrap_or(path).to_owned()
 }
 
-fn matches_path(file_path: &str, hint: &str) -> bool {
+pub(crate) fn matches_path(file_path: &str, hint: &str) -> bool {
     let path = normalize_path(file_path);
     let normalized = normalize_path(hint);
     normalized == path
@@ -50,7 +50,7 @@ fn matches_path(file_path: &str, hint: &str) -> bool {
         || path.ends_with(&format!("/{normalized}"))
 }
 
-fn path_hint_bonus(file_path: &str, hints: &[String]) -> u32 {
+pub(crate) fn path_hint_bonus(file_path: &str, hints: &[String]) -> u32 {
     let file_basename = basename(file_path);
     (hints
         .iter()

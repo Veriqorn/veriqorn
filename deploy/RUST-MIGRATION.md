@@ -8,7 +8,7 @@ the environment turns it on, writes included.
 
 ## Build the candidate
 
-From the Community source root, select a pinned Rust Alpine builder for the
+From the repository root, select a pinned Rust Alpine builder for the
 target architecture and run:
 
 ```sh
@@ -19,12 +19,11 @@ docker buildx build --load --platform linux/amd64 \
 
 The Dockerfile checks the native musl toolchain, fetches the locked dependencies,
 then compiles from that cache. Save the resulting image with the matching
-Community backend, frontend, and database images for an offline test.
+Bun backend, frontend, and database images for an offline test.
 
 ## Configure the isolated installation
 
-1. Use backend and frontend images from the candidate source. For Enterprise,
-   include the corresponding overlay and record its exact Community base digest.
+1. Use backend and frontend images from the candidate source and record their digests.
 2. Issue a PostgreSQL server certificate for `postgres` and provide the
    certificate, key and issuing CA through `RUST_POSTGRES_SERVER_CERT`,
    `RUST_POSTGRES_SERVER_KEY` and `RUST_POSTGRES_CA_FILE`. Set ownership and
@@ -40,9 +39,8 @@ Community backend, frontend, and database images for an offline test.
    insert failing with `permission denied for sequence`.
 5. Set `RUST_RUNS_TOKEN` to a private random value of at least 32 bytes and
    `VERIQORN_RUST_MIGRATION_IMAGE` to the locally built candidate.
-6. Apply the overlay after `docker-compose.yml` and, if used,
-   `compose.enterprise.yml`. Check Rust startup and confirm that its PostgreSQL
-   session is using TLS.
+6. Apply the overlay after `docker-compose.yml`. Check Rust startup and confirm
+   that its PostgreSQL session is using TLS.
 7. Turn on the gates under test in the environment file, then recreate the
    backend. Applying the overlay alone changes no gate: every gate it lists
    defaults to off, which is also what the backend does with no variable set.
@@ -57,8 +55,7 @@ Community backend, frontend, and database images for an offline test.
    gates off.
 
 To check the Bun path again, set the gates back to off and recreate the backend,
-or recreate it from the base Compose configuration plus the Enterprise overlay
-if applicable. Retain the test data volumes, so the comparison covers rows the
+or recreate it from the base Compose configuration. Retain the test data volumes, so the comparison covers rows the
 reader itself wrote. Record read parity and the database and object store
 restoration results for the candidate's image digests.
 

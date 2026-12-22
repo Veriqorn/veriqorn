@@ -44,7 +44,7 @@ New-Item -ItemType Directory -Force -Path $destination | Out-Null
 $imagesDirectory = Join-Path $destination 'images'
 New-Item -ItemType Directory -Force -Path $imagesDirectory | Out-Null
 
-foreach ($file in @('docker-compose.yml', 'compose.enterprise.yml', '.env.example', '.env.enterprise.example', 'README.md', 'preflight.ps1', 'preflight.sh')) {
+foreach ($file in @('docker-compose.yml', '.env.example', 'README.md', 'preflight.ps1', 'preflight.sh')) {
   $source = Join-Path $root $file
   if (Test-Path -LiteralPath $source) {
     Copy-Item -LiteralPath $source -Destination (Join-Path $destination $file)
@@ -60,13 +60,13 @@ if ($LASTEXITCODE -ne 0) { throw "Failed to export $FrontendImage" }
 
 $images = @(
   [ordered]@{
-    role = 'community-backend'
+    role = 'backend'
     reference = $BackendImage
     immutableDigest = $backendDigest
     archive = 'images/veriqorn-backend.tar'
   },
   [ordered]@{
-    role = 'community-frontend'
+    role = 'frontend'
     reference = $FrontendImage
     immutableDigest = $frontendDigest
     archive = 'images/veriqorn-frontend.tar'
@@ -76,13 +76,10 @@ $images = @(
 $manifest = [ordered]@{
   schemaVersion = 1
   product = 'veriqorn'
-  edition = 'community'
   version = $Version
   createdAt = (Get-Date).ToUniversalTime().ToString('o')
   images = $images
-  licenseIncluded = $false
   notes = @(
-    'This generic bundle contains no customer license or registry credentials.',
     'Verify image signatures against the release workflow identity before use.',
     'Load images with docker load --input <archive>, then set pinned image values in .env.'
   )
@@ -100,5 +97,4 @@ $checksums = foreach ($file in $checksumFiles) {
 }
 Set-Content -LiteralPath (Join-Path $destination 'SHA256SUMS') -Value $checksums -Encoding ascii
 
-Write-Output "Created air-gapped Community bundle: $destination"
-Write-Output 'No license file was included.'
+Write-Output "Created air-gapped Veriqorn bundle: $destination"

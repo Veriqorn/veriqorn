@@ -2,7 +2,6 @@ export interface SidebarNavigationItem {
   icon: 'Bot' | 'LayoutDashboard' | 'Rocket' | 'Settings'
   id: 'launches' | 'overview' | 'settings'
   label: string
-  requiresPro?: boolean
   to?: '/projects/$projectId/dashboard' | '/projects/$projectId/launches' | '/settings'
 }
 

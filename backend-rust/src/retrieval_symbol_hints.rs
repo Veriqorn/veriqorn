@@ -37,7 +37,7 @@ fn valid_project_id(project_id: &str) -> bool {
     !project_id.is_empty() && project_id.len() <= 64 && !project_id.contains(':')
 }
 
-fn symbol_hint_bonus(content: &str, hints: &[String]) -> u32 {
+pub(crate) fn symbol_hint_bonus(content: &str, hints: &[String]) -> u32 {
     (hints
         .iter()
         .filter(|hint| content.contains(hint.as_str()))

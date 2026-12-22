@@ -1,8 +1,7 @@
 # Contributing to Veriqorn
 
-Thank you for your interest in contributing. Contribution workflow and
-supported development environments will be documented before the first
-Community Core source release.
+See the [local verification instructions](README.md#verify-locally) for the
+supported development environment and checks.
 
 By submitting a contribution, you confirm that you have the right to submit it
 under the Apache License 2.0.

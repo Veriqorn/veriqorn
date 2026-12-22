@@ -1,17 +1,13 @@
-# Veriqorn Community Install
+# Self-host Veriqorn
 
-Public self-hosted installation assets for Veriqorn Community.
-
-Full Quick Start: <https://veriqorn.vercel.app/docs/quick-start-installation>
-
-For Enterprise deployment and activation, see
-<https://veriqorn.vercel.app/docs/ai-pro-license>.
+Installation guide for the open-source Veriqorn Docker stack.
 
 This directory is the single source of installation assets and instructions:
 - `docker-compose.yml` and `.env.example`
-- overlays: `compose.enterprise.yml`, `compose.s3.yml`, `compose.self-hosted.yml`, `compose.rust-migration.yml`
+- overlays: `compose.s3.yml`, `compose.self-hosted.yml`, `compose.rust-migration.yml`
 - installation and update notes for running Veriqorn from prebuilt Docker images in GHCR
 - [self-hosted release candidate](SELF-HOSTED-CANDIDATE.md) and [Rust migration candidate](RUST-MIGRATION.md) procedures
+- [installation on the Rust server, without the Bun backend](RUST-SERVER.md) (`compose.rust-server.yml`)
 
 Application source code lives in the repository root, not in this directory.
 
@@ -43,7 +39,7 @@ powershell -ExecutionPolicy Bypass -File .\preflight.ps1 -Production
 
 On Linux, use `./preflight.sh .env --production`.
 
-5. Optional but recommended before customer handoff: verify image access:
+5. Optionally verify image access:
 
 ```bash
 docker pull ghcr.io/veriqorn/veriqorn-backend:latest
@@ -69,108 +65,9 @@ docker compose --profile tls -f docker-compose.yml up -d
 
 After `.env` is prepared, the platform starts with that single command.
 
-## Enterprise Overlay
+## Air-gapped bundle
 
-Community is the default and never needs a product license. For Enterprise,
-follow the [Enterprise deployment and activation guide](https://veriqorn.vercel.app/docs/ai-pro-license),
-then obtain access to the Enterprise image registry and a signed license file
-from Veriqorn. Keep that license outside Git, then create
-`.env.enterprise` from `.env.enterprise.example` and set its local path.
-The example pins tested Enterprise AI images by digest. Do not replace them
-with an unverified tag.
-
-### Private Enterprise image access
-
-Enterprise application images are private GHCR packages. Image access is a
-delivery permission, separate from the signed product license that controls
-what the installation can run. A customer does not need access to Veriqorn
-source repositories.
-
-During Enterprise provisioning:
-
-1. The customer provides the GitHub username of a dedicated deployment
-   account (for example, `acme-veriqorn-deploy`). Do not use an individual
-   employee account when a service account is available.
-2. Veriqorn grants that account **Read** access only to the
-   `veriqorn-enterprise-backend` and `veriqorn-enterprise-frontend` packages.
-   Package access must not grant source-repository access.
-3. The customer creates a classic GitHub personal access token (PAT) with only
-   the `read:packages` scope. If the organization requires SSO authorization,
-   the customer authorizes that PAT for the organization.
-4. Veriqorn separately issues the signed, installation-bound Enterprise
-   license after activation.
-
-The deployment account is only a way to download new image versions. It does
-not replace the product license and must not receive Veriqorn owner credentials
-or write access to packages.
-
-Authenticate to GHCR with a token that has read access to the private
-Enterprise packages before starting:
-
-```bash
-echo "$GHCR_TOKEN" | docker login ghcr.io -u YOUR_GITHUB_USER --password-stdin
-```
-
-For in-product updates of private Enterprise images, set
-`UPDATE_REGISTRY_USERNAME` and `UPDATE_REGISTRY_TOKEN` in local `.env`. The
-agent creates a temporary Docker CLI configuration for the pull and removes it
-when the job finishes; never commit the token or put it in `.env.enterprise`:
-
-```env
-UPDATE_REGISTRY_USERNAME=acme-veriqorn-deploy
-UPDATE_REGISTRY_TOKEN=<customer PAT with read:packages>
-```
-
-After changing either value, recreate only the update agent:
-
-```bash
-docker compose --env-file .env --env-file .env.enterprise \
-  -f docker-compose.yml -f compose.enterprise.yml up -d --force-recreate update-agent
-```
-
-For a token rotation, replace the customer PAT in local `.env` and run the same
-command. To stop a former customer from downloading future Enterprise releases,
-Veriqorn revokes that deployment account's package read access; the existing
-installation-bound product license remains independently subject to its expiry
-and revocation policy.
-
-The Enterprise image already contains Veriqorn's production **public**
-verification key for `veriqorn-prod-2026-01`, so the customer does not need to
-configure it. Never put the issuer private key, a customer license, or a
-registry credential in `.env.enterprise`. The license operator signs the
-customer license with the matching private key and the customer mounts that
-issued JSON via `VERIQORN_LICENSE_FILE`. Key rotation is delivered in a new
-Enterprise image before licenses signed with a new `keyId` are issued.
-
-This does not replace activation. On first start, the Enterprise backend
-creates an installation-specific key pair and an administrator exports its
-activation-request JSON. Send that JSON to Veriqorn; it contains only the
-installation's public identity and fingerprint. Veriqorn signs a license bound
-to that installation and returns the license JSON to mount. Do not send the
-installation private key or expect to receive Veriqorn's issuer private key.
-
-Generate and retain a separate `VERIQORN_INSTALLATION_KEY_ENCRYPTION_KEY` for
-the Enterprise installation. It must be a 32-byte base64url value and encrypts
-the installation's locally stored private identity key. Losing it prevents the
-existing installation identity from being read; rotating it is a planned
-maintenance operation, not a value to regenerate during an upgrade.
-
-Start the same platform with the overlay:
-
-```bash
-docker compose --env-file .env --env-file .env.enterprise \
-  -f docker-compose.yml -f compose.enterprise.yml up -d
-```
-
-The overlay replaces only `backend` and `frontend` images and mounts the
-license file read-only at `/run/veriqorn/license/license.json`. PostgreSQL,
-MinIO, named volumes, and all Community environment contracts are unchanged.
-Do not put the license document itself in `.env` or commit it to an
-installation repository.
-
-## Air-gapped Community bundle
-
-On an Internet-connected staging machine, pull a pinned, signed Community
+On an Internet-connected staging machine, pull a pinned, signed Veriqorn
 release, verify its Cosign signature, then create a transport bundle from the
 local images:
 
@@ -178,17 +75,16 @@ local images:
 powershell -ExecutionPolicy Bypass -File .\bundle-airgap.ps1 `
   -BackendImage ghcr.io/veriqorn/veriqorn-backend@sha256:<digest> `
   -FrontendImage ghcr.io/veriqorn/veriqorn-frontend@sha256:<digest> `
-  -Version v0.2.28 `
+  -Version v0.2.32 `
   -OutputDirectory .\veriqorn-v0.2.32-airgap
 ```
 
 The script copies Compose/preflight assets, exports the two Docker images, and
 writes `bundle-manifest.json` and `SHA256SUMS`. It refuses to overwrite a
-bundle and never includes a customer license or registry credentials. On the
+bundle. On the
 offline host, verify `SHA256SUMS`, load the image archives with `docker load`,
 set the pinned image references in `.env`, and run the normal preflight and
-Compose commands. Enterprise air-gapped delivery additionally requires the
-customer-specific Enterprise images and license; it is supplied separately.
+Compose commands.
 
 ## Data Persistence
 
@@ -198,7 +94,7 @@ Application updates recreate containers, but they do not recreate your data volu
 - MinIO object storage lives in the Docker named volume `${VERIQORN_MINIO_VOLUME}`.
 - A normal upgrade with `docker compose pull` and `docker compose up -d` keeps both volumes intact.
 
-This means updating to a new backend or frontend image does not wipe projects, runs, licenses, or uploaded artifacts.
+This means updating to a new backend or frontend image does not wipe projects, runs, or uploaded artifacts.
 
 Only `docker compose down -v` removes persisted application data.
 
@@ -289,7 +185,7 @@ Available package versions are listed at `https://github.com/orgs/veriqorn/packa
 
 ## Related Repositories
 
-- Community source code: `https://github.com/Veriqorn/veriqorn`
+- Source code: `https://github.com/Veriqorn/veriqorn`
 - Public docs and marketing site: `https://github.com/veriqorn/veriqorn-site`
 
 ## License

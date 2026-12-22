@@ -29,7 +29,7 @@ fn valid_project_id(project_id: &str) -> bool {
     !project_id.is_empty() && project_id.len() <= 64 && !project_id.contains(':')
 }
 
-fn path_hint_boost(file_path: &str, hints: &[String]) -> u32 {
+pub(crate) fn path_hint_boost(file_path: &str, hints: &[String]) -> u32 {
     (hints
         .iter()
         .filter(|hint| file_path.contains(hint.as_str()))

@@ -23,7 +23,7 @@ const apiConnectSource = () => {
 }
 
 const securityHeaders = () => ({
-  'Content-Security-Policy': `default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:${apiConnectSource()}`,
+  'Content-Security-Policy': `default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; frame-src 'self'${apiConnectSource()}; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:${apiConnectSource()}`,
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',

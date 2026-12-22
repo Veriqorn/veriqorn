@@ -13,10 +13,7 @@ import { createRoute, Link } from '@tanstack/react-router'
 import {
   Bell,
   Bot,
-  Check,
-  Download,
   Database,
-  FileUp,
   FolderKanban,
   KeyRound,
   LoaderCircle,
@@ -25,7 +22,6 @@ import {
   RefreshCw,
   Save,
   Settings as SettingsIcon,
-  Shield,
   Trash2,
   Upload,
   Users,
@@ -60,7 +56,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { isApiError, isRecord, unwrapApiData } from '@/lib/api'
 import type { ApiClient } from '@/lib/api'
-import { getAiLicenseConfigQueryOptions, getCapabilitiesQueryOptions, queryKeys } from '@/lib/queries'
+import { queryKeys } from '@/lib/queries'
 import { useRuntime } from '@/providers/runtime-provider'
 import { useAuth } from '@/providers/auth-provider'
 import { useSettings } from '@/providers/settings-provider'
@@ -70,7 +66,7 @@ import type { ProjectSummary, UserProjectAccess } from '@/types'
 
 import { StorageSection } from '@/components/settings/storage-section'
 import { settingsSections } from '@/config/settings-navigation'
-import { isFrontendContributionEntitled, loadFrontendExtensions, settingsContributions, type LoadedFrontendExtension } from '@/extensions/registry'
+import { loadFrontendExtensions, settingsContributions, type LoadedFrontendExtension } from '@/extensions/registry'
 
 
 type SectionState = 'live' | 'pending'
@@ -133,7 +129,7 @@ const sectionConfig: Record<SettingsSection, SectionConfig> = {
     title: 'Auto-Indexing',
   },
   general: {
-    description: 'Your account overview and current workspace settings.',
+    description: 'Current workspace settings.',
     icon: SettingsIcon,
     note: '',
     state: 'live',
@@ -234,11 +230,6 @@ function SettingsPage() {
     },
     queryKey: ['settings', 'notification-rules', activeProjectId],
   })
-
-  // AI capabilities
-  const aiCapabilitiesQuery = useQuery(getCapabilitiesQueryOptions(apiClient))
-
-  const aiLicenseConfigQuery = useQuery(getAiLicenseConfigQueryOptions(apiClient))
 
   // Rerun settings
   const rerunSettingsQuery = useQuery({
@@ -362,10 +353,7 @@ function SettingsPage() {
   })
 
   const sectionMeta = sectionConfig[search.section]
-  const hasStoredProConfig = aiLicenseConfigQuery.data?.mode === 'pro_self_hosted' && aiLicenseConfigQuery.data?.hasStoredLicense === true
-  const isProLicensed = Boolean(aiCapabilitiesQuery.data?.licensed) || hasStoredProConfig
   const extensionSettings = settingsContributions(frontendExtensions)
-    .filter((contribution) => isFrontendContributionEntitled(contribution.requiredEntitlement, isProLicensed, aiCapabilitiesQuery.data?.bundledEntitlements))
   const selectedExtensionSettings = extensionSettings.filter((contribution) => contribution.section === search.section)
 
   return (
@@ -434,12 +422,7 @@ function SettingsPage() {
       <div className="space-y-6">
   
         {search.section === 'general' ? (
-          <GeneralSection
-            aiCapabilities={aiCapabilitiesQuery.data}
-            aiLicenseConfig={aiLicenseConfigQuery.data}
-            apiClient={apiClient}
-            queryClient={queryClient}
-          />
+          <BrandingCard apiClient={apiClient} queryClient={queryClient} />
         ) : null}
 
         {search.section === 'api-keys' ? (
@@ -600,30 +583,6 @@ function PlatformUpdatesSection({ apiClient, isAdmin }: { apiClient: ApiClient; 
   )
 }
 
-function GeneralSection({
-  aiCapabilities,
-  aiLicenseConfig,
-  apiClient,
-  queryClient,
-}: {
-  aiCapabilities: unknown
-  aiLicenseConfig: unknown
-  apiClient: ApiClient
-  queryClient: QueryClient
-}) {
-  return (
-    <div className="space-y-6">
-      <PlanCard
-        aiCapabilities={aiCapabilities}
-        aiLicenseConfig={aiLicenseConfig}
-        apiClient={apiClient}
-        queryClient={queryClient}
-      />
-      <BrandingCard apiClient={apiClient} queryClient={queryClient} />
-    </div>
-  )
-}
-
 function BrandingCard({ apiClient, queryClient }: { apiClient: ApiClient; queryClient: QueryClient }) {
   const logoQuery = useQuery({
     queryFn: async () => {
@@ -720,234 +679,6 @@ function BrandingCard({ apiClient, queryClient }: { apiClient: ApiClient; queryC
             {saving ? 'Savingâ€¦' : 'Save logo'}
           </Button>
         </div>
-      </CardContent>
-    </Card>
-  )
-}
-
-function PlanCard({
-  aiCapabilities,
-  aiLicenseConfig,
-  apiClient,
-  queryClient,
-}: {
-  aiCapabilities: unknown
-  aiLicenseConfig: unknown
-  apiClient: ApiClient
-  queryClient: QueryClient
-}) {
-  const caps = isRecord(aiCapabilities) ? aiCapabilities : {}
-  const config = isRecord(aiLicenseConfig) ? aiLicenseConfig : {}
-  const hasStoredProConfig =
-    config.mode === 'pro_self_hosted' && config.hasStoredLicense === true
-  const licensed = Boolean(caps.licensed) || hasStoredProConfig
-  const capabilityLicense = isRecord(caps.license) ? (caps.license as Record<string, unknown>) : null
-  const storedLicense = isRecord(config.license) ? (config.license as Record<string, unknown>) : null
-  const license = capabilityLicense ?? storedLicense
-  const status = typeof caps.status === 'string' ? caps.status : licensed ? 'licensed' : 'stub'
-  const licenseId = license && typeof license.licenseId === 'string' ? license.licenseId : null
-  const customer = license && typeof license.customer === 'string' ? license.customer : null
-  const expiresAtRaw = license ? license.expiresAt : null
-  const expiresAt = typeof expiresAtRaw === 'string' ? expiresAtRaw : null
-
-  const [activateOpen, setActivateOpen] = useState(false)
-  const [licenseJson, setLicenseJson] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [exportingRequest, setExportingRequest] = useState(false)
-  const [feedback, setFeedback] = useState<null | { tone: 'error' | 'success'; value: string }>(null)
-
-  const downloadActivationRequest = async () => {
-    setExportingRequest(true)
-    setFeedback(null)
-    try {
-      const response = await apiClient.get<unknown>('/api/v1/ai/license-activation-request')
-      const request = unwrapApiData(response)
-      if (!isRecord(request)) throw new Error('The activation request response is invalid.')
-      const blob = new Blob([`${JSON.stringify(request, null, 2)}\n`], { type: 'application/json' })
-      const href = URL.createObjectURL(blob)
-      const anchor = document.createElement('a')
-      anchor.href = href
-      anchor.download = 'veriqorn-activation-request.json'
-      anchor.click()
-      window.setTimeout(() => URL.revokeObjectURL(href), 0)
-      setFeedback({ tone: 'success', value: 'Activation request downloaded. Send this file to Veriqorn to receive a license.' })
-    } catch (error) {
-      setFeedback({ tone: 'error', value: resolveErrorMessage(error, 'Failed to download the activation request.') })
-    } finally {
-      setExportingRequest(false)
-    }
-  }
-
-  const loadLicenseFile = async (file: File | undefined) => {
-    if (!file) return
-    try {
-      setLicenseJson(await file.text())
-      setFeedback(null)
-    } catch {
-      setFeedback({ tone: 'error', value: 'Unable to read the selected license file.' })
-    }
-  }
-
-  const submit = async () => {
-    if (!licenseJson.trim()) {
-      setFeedback({ tone: 'error', value: 'Paste the license JSON before activating.' })
-      return
-    }
-    setSubmitting(true)
-    setFeedback(null)
-    try {
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(licenseJson)
-      } catch {
-        throw new Error('Invalid JSON â€” paste the license payload exactly as issued.')
-      }
-      await apiClient.post<unknown>('/api/v1/ai/license-activations', parsed)
-      await queryClient.invalidateQueries({ queryKey: ['settings', 'ai-capabilities'] })
-      await queryClient.invalidateQueries({ queryKey: ['ai-analysis', 'license-config'] })
-      await queryClient.invalidateQueries({ queryKey: queryKeys.aiCapabilities() })
-      setActivateOpen(false)
-      setLicenseJson('')
-      setFeedback({ tone: 'success', value: 'License activated. AI Pro features are now enabled.' })
-    } catch (error) {
-      setFeedback({ tone: 'error', value: resolveErrorMessage(error, 'Failed to activate license.') })
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  if (caps.mode === 'open_self_hosted') {
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Self-hosted edition</CardTitle>
-          <CardDescription>AI features are included in this build. Configure a model to start using them.</CardDescription>
-        </CardHeader>
-      </Card>
-    )
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Shield className="h-4 w-4 text-primary" />
-          Plan &amp; license
-        </CardTitle>
-        <CardDescription>Your current Veriqorn plan and AI license status.</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-5">
-        <div className="flex flex-wrap items-center gap-3">
-          <Badge variant={licensed ? 'default' : 'outline'}>
-            {licensed ? (
-              <>
-                <Check className="h-3.5 w-3.5" />
-                Enterprise
-              </>
-            ) : (
-              'Community'
-            )}
-          </Badge>
-          <span className="text-sm text-muted-foreground">
-            {licensed
-              ? expiresAt
-                ? `License active, expires ${formatDate(expiresAt)}.`
-                : 'License active.'
-              : 'Running on Community. Activate an Enterprise license to enable Enterprise features.'}
-          </span>
-          {status !== 'stub' && status !== 'licensed' ? (
-            <Badge variant="outline">status: {status}</Badge>
-          ) : null}
-        </div>
-
-        {license ? (
-          <div className="grid gap-3 md:grid-cols-3">
-            <div className="rounded-2xl border bg-muted/30 p-4">
-              <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">License ID</p>
-              <p className="mt-2 text-sm font-medium">{licenseId ?? 'Present'}</p>
-            </div>
-            <div className="rounded-2xl border bg-muted/30 p-4">
-              <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">Customer</p>
-              <p className="mt-2 text-sm font-medium">{customer ?? 'Self-hosted deployment'}</p>
-            </div>
-            <div className="rounded-2xl border bg-muted/30 p-4">
-              <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">Expires</p>
-              <p className="mt-2 text-sm font-medium">
-                {expiresAt ? formatDate(expiresAt) : 'No expiry in payload'}
-              </p>
-            </div>
-          </div>
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            License details will appear here after activation.
-          </p>
-        )}
-
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button disabled={exportingRequest} onClick={() => void downloadActivationRequest()} variant="outline">
-            {exportingRequest ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
-            Download activation request
-          </Button>
-          <Dialog
-            onOpenChange={(open) => {
-              setActivateOpen(open)
-              if (!open) {
-                setLicenseJson('')
-              }
-            }}
-            open={activateOpen}
-          >
-            <Button onClick={() => setActivateOpen(true)} variant={licensed ? 'outline' : 'default'}>
-              {licensed ? 'Replace license' : 'Activate license'}
-            </Button>
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>{licensed ? 'Replace license' : 'Activate license'}</DialogTitle>
-                <DialogDescription>
-                  Upload the license JSON issued by Veriqorn, or paste its contents below. The payload is verified
-                  against the platform public key and this installation before Pro features are enabled.
-                </DialogDescription>
-              </DialogHeader>
-
-              <div className="space-y-2">
-                <Label htmlFor="license-file">Issued license file</Label>
-                <Input
-                  accept="application/json,.json"
-                  id="license-file"
-                  onChange={(event) => {
-                    void loadLicenseFile(event.target.files?.[0])
-                    event.target.value = ''
-                  }}
-                  type="file"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="license-json">License JSON</Label>
-                <Textarea
-                  id="license-json"
-                  onChange={(event) => setLicenseJson(event.target.value)}
-                  placeholder='{"licenseId":"...","signature":"..."}'
-                  rows={8}
-                  value={licenseJson}
-                />
-              </div>
-
-              <DialogFooter>
-                <Button disabled={submitting} onClick={submit}>
-                  {submitting ? 'Activatingâ€¦' : <><FileUp className="mr-2 h-4 w-4" />{licensed ? 'Replace license' : 'Activate license'}</>}
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-        </div>
-
-        {feedback ? (
-          <Alert variant={feedback.tone === 'error' ? 'destructive' : 'default'}>
-            <AlertTitle>{feedback.tone === 'error' ? 'Activation failed' : 'License activated'}</AlertTitle>
-            <AlertDescription>{feedback.value}</AlertDescription>
-          </Alert>
-        ) : null}
       </CardContent>
     </Card>
   )

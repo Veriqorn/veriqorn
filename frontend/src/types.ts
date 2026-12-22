@@ -43,22 +43,6 @@ export interface UserProjectAccess {
   userName: string
 }
 
-export interface AiAnalysisCapabilitiesResponse {
-  bundledEntitlements?: string[]
-  features: Record<string, { enabled: boolean; reason?: string }>
-  license: null | {
-    customer: string
-    expiresAt: null | string
-    issuedAt: string
-    licenseId: string
-  }
-  licensed: boolean
-  message: string
-  mode: string
-  status: string
-  upgradeUrl: null | string
-}
-
 export interface TestRunStats {
   broken: number
   failed: number
@@ -91,6 +75,8 @@ export interface TestAttachment {
   traceTokenExpiresAt?: string
   traceViewerUrl?: string
   type: string
+  /** Set by a server that isolates uploaded traces, so the viewer may keep its origin. */
+  viewerSameOrigin?: boolean
 }
 
 export interface TestStep {
@@ -134,6 +120,8 @@ export interface TestResultHistoryItem {
 
 export interface TestResult {
   allureId?: null | string
+  /** Files of the result itself; files of steps are on the steps. */
+  attachments?: TestAttachment[]
   diagnostics?: TestResultDiagnostics
   duration: number
   endTime?: string

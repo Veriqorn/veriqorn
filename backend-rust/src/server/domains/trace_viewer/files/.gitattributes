@@ -1,0 +1,3 @@
+# Copied byte for byte from playwright-core; the server hashes and patches them.
+* text eol=lf
+*.ttf binary

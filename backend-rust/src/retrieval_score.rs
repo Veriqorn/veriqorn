@@ -36,6 +36,40 @@ fn bits(value: &str) -> Option<f64> {
     (n.is_finite() && n >= 0.0).then_some(n)
 }
 
+/// Ranks chunks, given as their tokens and a fixed boost, against the query
+/// `terms` with their inverse document frequency. Answers the index and the
+/// score of the best `top_k` chunks, or `None` when a score is not finite.
+pub(crate) fn rank<'a>(
+    terms: &[(&str, f64)],
+    chunks: impl Iterator<Item = (&'a [String], f64)>,
+    top_k: usize,
+) -> Option<Vec<(usize, f64)>> {
+    let mut scores = Vec::new();
+    for (index, (tokens, boost)) in chunks.enumerate() {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for token in tokens {
+            *counts.entry(token).or_default() += 1;
+        }
+        let mut score = 0.0;
+        for (token, idf) in terms {
+            let tf = *counts.get(token).unwrap_or(&0) as f64;
+            if tf > 0.0 {
+                score += tf / (tf + 1.2) * idf;
+            }
+        }
+        score += boost;
+        if !score.is_finite() {
+            return None;
+        }
+        if score > 0.0 {
+            scores.push((index, score));
+        }
+    }
+    scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+    scores.truncate(top_k);
+    Some(scores)
+}
+
 pub async fn score(
     State(state): State<ComputeState>,
     Path(project): Path<String>,
@@ -68,29 +102,11 @@ pub async fn score(
         .map(|t| bits(&t.idf_bits).map(|idf| (t.token.as_str(), idf)))
         .collect::<Option<_>>()
         .ok_or_else(invalid)?;
-    let mut scores = Vec::new();
-    for (index, chunk) in request.chunks.iter().enumerate() {
-        let mut counts: HashMap<&str, usize> = HashMap::new();
-        for token in &chunk.tokens {
-            *counts.entry(token).or_default() += 1;
-        }
-        let mut score = 0.0;
-        for (token, idf) in &terms {
-            let tf = *counts.get(token).unwrap_or(&0) as f64;
-            if tf > 0.0 {
-                score += tf / (tf + 1.2) * idf;
-            }
-        }
-        score += chunk.boost as f64;
-        if !score.is_finite() {
-            return Err(invalid());
-        }
-        if score > 0.0 {
-            scores.push((index, score));
-        }
-    }
-    scores.sort_by(|a, b| b.1.total_cmp(&a.1));
-    scores.truncate(request.top_k);
+    let chunks = request
+        .chunks
+        .iter()
+        .map(|chunk| (chunk.tokens.as_slice(), f64::from(chunk.boost)));
+    let scores = rank(&terms, chunks, request.top_k).ok_or_else(invalid)?;
     let maximum = scores.first().map_or(1.0, |row| row.1);
     let rows: Vec<Value> = scores
         .into_iter()

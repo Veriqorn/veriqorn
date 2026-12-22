@@ -7,6 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use tokio_postgres::GenericClient;
 
 #[derive(Debug, PartialEq)]
 pub(super) struct CoverageAggregate {
@@ -20,23 +21,23 @@ pub(super) struct CoverageAggregate {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct InventoryRebuildInput {
-    project_id: String,
-    include_imported_run_results: bool,
-    indexed_test_files: u64,
-    indexed_test_unit_ids: Vec<String>,
-    generated_at: String,
-    units: Vec<InventoryRebuildUnit>,
+    pub(super) project_id: String,
+    pub(super) include_imported_run_results: bool,
+    pub(super) indexed_test_files: u64,
+    pub(super) indexed_test_unit_ids: Vec<String>,
+    pub(super) generated_at: String,
+    pub(super) units: Vec<InventoryRebuildUnit>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct InventoryRebuildUnit {
-    unit_id: String,
-    unit_type: String,
-    module_key: String,
-    display_name: String,
-    is_critical: bool,
-    test_keywords: Vec<String>,
+pub(super) struct InventoryRebuildUnit {
+    pub(super) unit_id: String,
+    pub(super) unit_type: String,
+    pub(super) module_key: String,
+    pub(super) display_name: String,
+    pub(super) is_critical: bool,
+    pub(super) test_keywords: Vec<String>,
 }
 
 fn valid_iso_timestamp(value: &str) -> bool {
@@ -92,7 +93,29 @@ fn valid_inventory_rebuild_input(input: &InventoryRebuildInput, project_id: &str
         .all(|unit_id| unit_ids.contains(unit_id.as_str()) && indexed_ids.insert(unit_id.as_str()))
 }
 
-fn compute_inventory(input: &InventoryRebuildInput, test_results: &[(String, String)]) -> Value {
+/// The names and statuses of the results in the last ten runs of a project. Runs
+/// without a project belong to `default`.
+pub(super) async fn recent_results(
+    db: &impl GenericClient,
+    project_id: &str,
+) -> Result<Vec<(String, String)>, tokio_postgres::Error> {
+    let rows = db
+        .query(
+            r#"SELECT result.name, result.status::text FROM public.test_result AS result
+               WHERE result."testRunId" IN (
+                   SELECT id FROM public.test_run
+                   WHERE "projectId" = $1::text OR ($1::text = 'default' AND "projectId" IS NULL)
+                   ORDER BY "startTime" DESC, id DESC LIMIT 10)"#,
+            &[&project_id],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+}
+
+pub(super) fn compute_inventory(
+    input: &InventoryRebuildInput,
+    test_results: &[(String, String)],
+) -> Value {
     let indexed_unit_ids: HashSet<&str> = input
         .indexed_test_unit_ids
         .iter()
@@ -682,7 +705,7 @@ mod inventory_rebuild_tests {
     }
 
     #[test]
-    fn strict_stability_boundary_and_disabled_imports_match_enterprise() {
+    fn strict_stability_boundary_and_disabled_imports_match_the_bun_backend() {
         let mut input = input();
         input.indexed_test_unit_ids.clear();
         input.units.truncate(1);
@@ -886,44 +909,19 @@ pub(super) async fn rebuild_inventory(
         )
     })?;
 
-    let mut test_results = Vec::new();
-    if input.include_imported_run_results {
-        let run_rows = state
-            .db
-            .query(
-                "SELECT id FROM public.test_run WHERE \"projectId\" = $1 ORDER BY \"startTime\" DESC LIMIT 10",
-                &[&project_id],
-            )
+    let test_results = if input.include_imported_run_results {
+        recent_results(state.db.as_ref(), &project_id)
             .await
             .map_err(|_| {
                 ApiError(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "COVERAGE_INVENTORY_READ_FAILED",
-                    "Unable to read recent project runs".into(),
+                    "Unable to read recent test results".into(),
                 )
-            })?;
-        let run_ids: Vec<i32> = run_rows.iter().map(|row| row.get("id")).collect();
-        if !run_ids.is_empty() {
-            let result_rows = state
-                .db
-                .query(
-                    "SELECT name, status FROM public.test_result WHERE \"testRunId\" = ANY($1::integer[])",
-                    &[&run_ids],
-                )
-                .await
-                .map_err(|_| {
-                    ApiError(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "COVERAGE_INVENTORY_READ_FAILED",
-                        "Unable to read recent test results".into(),
-                    )
-                })?;
-            test_results = result_rows
-                .iter()
-                .map(|row| (row.get("name"), row.get("status")))
-                .collect();
-        }
-    }
+            })?
+    } else {
+        Vec::new()
+    };
 
     let inventory = compute_inventory(&input, &test_results);
     let serialized = serde_json::to_string(&inventory).map_err(|_| {

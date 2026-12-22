@@ -58,7 +58,7 @@ fn is_stopword(word: &str) -> bool {
     )
 }
 
-fn tokenize(piece: &str) -> Vec<String> {
+pub(crate) fn tokenize(piece: &str) -> Vec<String> {
     let mut output = Vec::new();
     for word in
         piece.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')

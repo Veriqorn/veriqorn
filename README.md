@@ -3,32 +3,18 @@
 Veriqorn is a self-hosted quality intelligence platform for test runs,
 reports, history, APIs, dashboards, and extensibility.
 
-This repository is the Apache-2.0 licensed Community Core. Enterprise
-capabilities are distributed separately as proprietary licensed extensions and
-are not included here.
+Veriqorn is open source and published under [Apache-2.0](LICENSE).
 
-## Status
+- [Bun API and runtime](backend)
+- [Rust backend](backend-rust)
+- [Web UI](frontend)
+- [API and domain contracts](packages/contracts)
+- [Extension SDK](packages/extension-sdk)
 
-The Community Core source is available now:
-
-- [`backend`](backend) is the Community API and runtime.
-- [`frontend`](frontend) is the Community web UI.
-- [`@veriqorn/contracts`](packages/contracts) provides stable API and domain
-  contracts.
-- [`@veriqorn/extension-sdk`](packages/extension-sdk) provides the framework-
-  light contracts for Community and Enterprise extensions.
-
-The default extension manifest is empty. Enterprise capabilities are available
-as separately licensed extensions. See the [Enterprise overview](https://veriqorn.vercel.app/pricing)
-to compare editions, or the [Enterprise deployment guide](https://veriqorn.vercel.app/docs/ai-pro-license)
-to plan an installation.
-
-## Install Veriqorn Community
+## Install Veriqorn
 
 The deployment files, Docker Compose configuration, and installation notes live
-in [`deploy/`](deploy). Use them to run Veriqorn Community with Docker.
-
-Full Quick Start: <https://veriqorn.vercel.app/docs/quick-start-installation>
+in the [self-hosted installation guide](deploy/README.md).
 
 The guide covers configuration, preflight checks, first launch, production TLS,
 and updates.
@@ -42,10 +28,10 @@ bun install --frozen-lockfile
 bun run check
 ```
 
-Read the [Community Core and Enterprise extension architecture](docs/architecture.md)
-for the stable boundary, runtime licensing model, and contribution rules.
+Read the [extension architecture](docs/architecture.md) for API contracts, frontend
+modules, and contribution rules.
 For the maintainer-only artifact process, see the
-[Community release procedure](docs/releases.md).
+[release procedure](docs/releases.md).
 
 ## License
 

@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const ISSUE_DOMAIN: &[u8] = b"veriqorn-rust-jwt-issue-v1\0";
 
-pub(super) struct SessionPolicy {
+pub(crate) struct SessionPolicy {
     key: hmac::Key,
     issuer: String,
     audience: String,
@@ -20,7 +20,7 @@ pub(super) struct SessionPolicy {
 }
 
 impl SessionPolicy {
-    pub(super) fn new(secret: &str, issuer: String, audience: String) -> Self {
+    pub(crate) fn new(secret: &str, issuer: String, audience: String) -> Self {
         let proof_input = json!(["veriqorn-rust-jwt-policy-v1", issuer, audience])
             .to_string()
             .into_bytes();
@@ -32,7 +32,18 @@ impl SessionPolicy {
         }
     }
 
-    fn verify(&self, token: &str, now: u64) -> Result<Option<(i32, i32)>, ApiError> {
+    /// Signs an encoded claims object as a compact HS256 token.
+    pub(crate) fn sign(&self, claims: &str) -> String {
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(claims);
+        let signed = format!("{header}.{payload}");
+        let signature = URL_SAFE_NO_PAD.encode(hmac::sign(&self.key, signed.as_bytes()).as_ref());
+        format!("{signed}.{signature}")
+    }
+
+    /// Returns the account and its session version. `Ok(None)` is a rejected
+    /// token; an error is a token this verifier does not understand.
+    pub(crate) fn verify(&self, token: &str, now: u64) -> Result<Option<(i32, i32)>, ApiError> {
         let unsupported = || {
             ApiError(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -197,11 +208,7 @@ pub(super) async fn issue_session(
             "Session account changed".into(),
         ));
     }
-    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256"}"#);
-    let payload = URL_SAFE_NO_PAD.encode(input.claims);
-    let signed = format!("{header}.{payload}");
-    let signature = URL_SAFE_NO_PAD.encode(hmac::sign(&policy.key, signed.as_bytes()).as_ref());
-    Ok(Json(json!({"token": format!("{signed}.{signature}")})))
+    Ok(Json(json!({"token": policy.sign(&input.claims)})))
 }
 
 fn now_seconds() -> Result<u64, ApiError> {

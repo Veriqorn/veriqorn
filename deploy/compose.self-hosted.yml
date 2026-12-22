@@ -1,11 +1,11 @@
-# Local release candidate. Apply after docker-compose.yml without the Enterprise overlay.
+# Local release candidate. Apply after docker-compose.yml.
 services:
   frontend:
     image: ${SELF_HOSTED_FRONTEND_IMAGE:?Set the verified local frontend image reference}
     pull_policy: never
 
   backend:
-    image: ${SELF_HOSTED_BACKEND_IMAGE:?Set the verified local backend image with bundled capabilities}
+    image: ${SELF_HOSTED_BACKEND_IMAGE:?Set the verified local backend image}
     pull_policy: never
     environment:
       # External processing stays off until the operator chooses it: unlike the
@@ -15,8 +15,6 @@ services:
       OUTBOUND_PRIVATE_ALLOWED_ORIGINS: ${SELF_HOSTED_LOCAL_AI_ORIGIN:-}
       PLATFORM_UPDATE_AGENT_URL: ""
       PLATFORM_UPDATE_AGENT_TOKEN: ""
-      VERIQORN_REQUIRE_ENCRYPTED_INSTALLATION_IDENTITY: ${VERIQORN_REQUIRE_ENCRYPTED_INSTALLATION_IDENTITY:-false}
-      VERIQORN_INSTALLATION_KEY_ENCRYPTION_KEY: ${VERIQORN_INSTALLATION_KEY_ENCRYPTION_KEY:-}
     depends_on:
       minio-init:
         condition: service_completed_successfully

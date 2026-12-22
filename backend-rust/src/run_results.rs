@@ -8,17 +8,29 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use tokio_postgres::{Error, GenericClient, Row};
+use uuid::Uuid;
 
+// Two parts, because a condition over both columns would read the attachments of
+// all runs.
 const ATTACHMENTS: &str = r#"
-SELECT ta.id::text AS id, ta.name, ta.type, ta.source, ta."stepId"::text AS "stepId"
+SELECT ta.id::text AS id, ta.name, ta.type, ta.source, ta."stepId"::text AS "stepId",
+    ta."testResultId"::text AS "testResultId"
 FROM public.test_attachment ta
-LEFT JOIN test_step ts ON ts.id = ta."stepId"
-JOIN results tr ON tr.id = COALESCE(ta."testResultId", ts."testResultId")
+JOIN results tr ON tr.id = ta."testResultId"
+UNION ALL
+SELECT ta.id::text AS id, ta.name, ta.type, ta.source, ta."stepId"::text AS "stepId",
+    ts."testResultId"::text AS "testResultId"
+FROM public.test_attachment ta
+JOIN steps ts ON ts.id = ta."stepId"
+WHERE ta."testResultId" IS NULL
 "#;
 
 const STEP_ATTACHMENTS: &str = r#"
-SELECT tsa.id::text AS id, tsa.name, tsa.type, tsa.source, tsa."stepId"::text AS "stepId"
+SELECT tsa.id::text AS id, tsa.name, tsa.type, tsa.source, tsa."stepId"::text AS "stepId",
+    ts."testResultId"::text AS "testResultId"
 FROM public.test_step_attachment tsa
 JOIN steps ts ON ts.id = tsa."stepId"
 "#;
@@ -40,7 +52,7 @@ WITH run AS (
            tr."endTime", tr.duration, tr."testRunId"::text AS "testRunId", tr.name,
            row_number() OVER (PARTITION BY tr.name ORDER BY tr."startTime" DESC, tr.id DESC) AS ordinal
     FROM test_result tr JOIN test_run historical_run ON historical_run.id = tr."testRunId"
-    WHERE historical_run."projectId" = $2
+    WHERE (historical_run."projectId" = $2 OR ($2 = 'default' AND historical_run."projectId" IS NULL))
       AND tr.name IN (SELECT name FROM results WHERE name <> '')
 )
 SELECT json_build_object(
@@ -88,12 +100,51 @@ pub(super) fn authenticate_read(
     })
 }
 
-async fn attachment_tables(state: &AppState) -> Result<(bool, bool), ApiError> {
-    let row = state.db.query_one(
-        "SELECT to_regclass('public.test_attachment') IS NOT NULL, to_regclass('public.test_step_attachment') IS NOT NULL",
-        &[],
-    ).await.map_err(read_error)?;
-    Ok((row.get(0), row.get(1)))
+/// The tables with attachments. The server always has both, a database that only
+/// Bun has used can lack one.
+#[derive(Clone, Copy)]
+pub(crate) struct AttachmentTables {
+    modern: bool,
+    /// `test_step_attachment`, which old installations have filled.
+    legacy: bool,
+}
+
+impl AttachmentTables {
+    pub(crate) const ALL: Self = Self {
+        modern: true,
+        legacy: true,
+    };
+
+    async fn find(db: &(impl GenericClient + Sync)) -> Result<Self, Error> {
+        let row = db.query_one(
+            "SELECT to_regclass('public.test_attachment') IS NOT NULL, to_regclass('public.test_step_attachment') IS NOT NULL",
+            &[],
+        ).await?;
+        Ok(Self {
+            modern: row.get(0),
+            legacy: row.get(1),
+        })
+    }
+}
+
+/// Everything that the results page of a run needs, as JSON: `results`, `steps`,
+/// `attachments` without content, and `history` with the last ten results of each
+/// test. `None` when the project has no such run.
+pub(crate) async fn fetch_snapshot(
+    db: &(impl GenericClient + Sync),
+    tables: AttachmentTables,
+    project: &str,
+    run_id: i32,
+) -> Result<Option<String>, Error> {
+    let attachments = match (tables.modern, tables.legacy) {
+        (true, true) => format!("{ATTACHMENTS} UNION ALL {STEP_ATTACHMENTS}"),
+        (true, false) => ATTACHMENTS.to_owned(),
+        (false, true) => STEP_ATTACHMENTS.to_owned(),
+        (false, false) => "SELECT NULL::text AS id WHERE FALSE".to_owned(),
+    };
+    let statement = SNAPSHOT_SQL.replace("__ATTACHMENTS__", &attachments);
+    let row = db.query_opt(&statement, &[&run_id, &project]).await?;
+    Ok(row.map(|row| row.get("snapshot")))
 }
 
 pub(super) async fn get_snapshot(
@@ -109,32 +160,90 @@ pub(super) async fn get_snapshot(
             "Rust read capacity is full".into(),
         )
     })?;
-    let attachment_sql = match attachment_tables(&state).await? {
-        (true, true) => format!("{ATTACHMENTS} UNION ALL {STEP_ATTACHMENTS}"),
-        (true, false) => ATTACHMENTS.to_owned(),
-        (false, true) => STEP_ATTACHMENTS.to_owned(),
-        (false, false) => "SELECT NULL::text AS id WHERE FALSE".to_owned(),
-    };
-    let statement = SNAPSHOT_SQL.replace("__ATTACHMENTS__", &attachment_sql);
-    let row = state
-        .db
-        .query_opt(&statement, &[&run_id, &project_id])
+    let tables = AttachmentTables::find(&*state.db)
         .await
         .map_err(read_error)?;
-    row.map(|row| {
-        (
-            [(CONTENT_TYPE, "application/json")],
-            row.get::<_, String>("snapshot"),
-        )
-            .into_response()
-    })
-    .ok_or_else(|| {
-        ApiError(
-            StatusCode::NOT_FOUND,
-            "RUN_NOT_FOUND",
-            format!("Test run not found: {requested_run_id}"),
-        )
-    })
+    fetch_snapshot(&*state.db, tables, &project_id, run_id)
+        .await
+        .map_err(read_error)?
+        .map(|snapshot| ([(CONTENT_TYPE, "application/json")], snapshot).into_response())
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                "RUN_NOT_FOUND",
+                format!("Test run not found: {requested_run_id}"),
+            )
+        })
+}
+
+/// The content that an attachment has in the database.
+pub(crate) enum StoredContent {
+    Bytes(Option<Vec<u8>>),
+    /// From `test_step_attachment`: plain text, or `base64:` and the bytes.
+    Text(Option<String>),
+}
+
+pub(crate) struct StoredAttachment {
+    /// `id`, `name`, `type`, `source`, and the columns that say where the object
+    /// is. For the old table these are NULL.
+    pub(crate) row: Row,
+    pub(crate) content: StoredContent,
+    /// The content is longer than the caller takes, and was left out.
+    pub(crate) too_large: bool,
+}
+
+/// Finds an attachment of a run. Content of more than `limit` bytes is left out.
+pub(crate) async fn fetch_attachment(
+    db: &(impl GenericClient + Sync),
+    tables: AttachmentTables,
+    project: &str,
+    run_id: i32,
+    id: &str,
+    limit: i32,
+) -> Result<Option<StoredAttachment>, Error> {
+    // Comparing the id as text would read the whole table.
+    if tables.modern && id.len() == 36 && Uuid::try_parse(id).is_ok() {
+        let row = db.query_opt(r#"
+            SELECT attachment.id::text AS id, attachment.name, attachment.type, attachment.source,
+                attachment."storageType", attachment."storageBucket", attachment."storageConnectionId",
+                attachment."objectKey", attachment.size, attachment.checksum,
+                CASE WHEN octet_length(attachment.content) <= $4 THEN attachment.content END AS content,
+                COALESCE(octet_length(attachment.content) > $4, FALSE) AS too_large
+            FROM public.test_attachment AS attachment
+            LEFT JOIN public.test_step AS step ON step.id = attachment."stepId"
+            JOIN public.test_result AS result ON result.id = COALESCE(attachment."testResultId", step."testResultId")
+            JOIN public.test_run AS run ON run.id = result."testRunId"
+            WHERE run.id = $1 AND (run."projectId" = $2 OR ($2 = 'default' AND run."projectId" IS NULL))
+              AND attachment.id = $3::text::uuid
+        "#, &[&run_id, &project, &id, &limit]).await?;
+        return Ok(row.map(|row| StoredAttachment {
+            content: StoredContent::Bytes(row.get("content")),
+            too_large: row.get("too_large"),
+            row,
+        }));
+    }
+    let number = id.parse::<i32>().ok();
+    let Some(number) = number.filter(|number| tables.legacy && number.to_string() == id) else {
+        return Ok(None);
+    };
+    let row = db.query_opt(r#"
+        SELECT attachment.id::text AS id, attachment.name, attachment.type, attachment.source,
+            NULL::text AS "storageType", NULL::text AS "storageBucket", NULL::text AS "storageConnectionId",
+            NULL::text AS "objectKey", NULL::integer AS size, NULL::text AS checksum,
+            CASE WHEN octet_length(attachment.content) <= $4 THEN attachment.content END AS content,
+            COALESCE(octet_length(attachment.content) > $4, FALSE) AS too_large
+        FROM public.test_step_attachment AS attachment
+        JOIN public.test_step AS step ON step.id = attachment."stepId"
+        JOIN public.test_result AS result ON result.id = step."testResultId"
+        JOIN public.test_run AS run ON run.id = result."testRunId"
+        WHERE run.id = $1 AND (run."projectId" = $2 OR ($2 = 'default' AND run."projectId" IS NULL))
+          AND attachment.id = $3
+    "#, &[&run_id, &project, &number, &limit]).await?;
+    Ok(row.map(|row| StoredAttachment {
+        content: StoredContent::Text(row.get("content")),
+        too_large: row.get("too_large"),
+        row,
+    }))
 }
 
 pub(super) async fn get_attachment(
@@ -150,54 +259,53 @@ pub(super) async fn get_attachment(
             "Rust read capacity is full".into(),
         )
     })?;
-    let (has_modern, has_legacy) = attachment_tables(&state).await?;
+    let tables = AttachmentTables::find(&*state.db)
+        .await
+        .map_err(read_error)?;
     let limit = crate::result_writes::INLINE_ATTACHMENT_MAX_BYTES as i32;
-    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&run_id, &project, &id, &limit];
-    let mut row = None;
-    if has_modern {
-        row = state.db.query_opt(r#"
-            SELECT json_build_object('id', attachment.id::text, 'name', attachment.name, 'type', attachment.type,
-                'source', attachment.source, 'storageType', attachment."storageType",
-                'storageBucket', attachment."storageBucket", 'storageConnectionId', attachment."storageConnectionId",
-                'objectKey', attachment."objectKey", 'size', attachment.size, 'checksum', attachment.checksum,
-                'contentBase64', CASE WHEN octet_length(attachment.content) <= $4 THEN encode(attachment.content, 'base64') END),
-                COALESCE(octet_length(attachment.content) > $4, FALSE)
-            FROM public.test_attachment AS attachment
-            LEFT JOIN public.test_step AS step ON step.id = attachment."stepId"
-            JOIN public.test_result AS result ON result.id = COALESCE(attachment."testResultId", step."testResultId")
-            JOIN public.test_run AS run ON run.id = result."testRunId"
-            WHERE run.id = $1 AND (run."projectId" = $2 OR ($2 = 'default' AND run."projectId" IS NULL))
-              AND attachment.id::text = $3
-        "#, params).await.map_err(read_error)?;
-    }
-    if row.is_none() && has_legacy {
-        row = state.db.query_opt(r#"
-            SELECT json_build_object('id', attachment.id::text, 'name', attachment.name, 'type', attachment.type,
-                'source', attachment.source,
-                'contentText', CASE WHEN octet_length(attachment.content) <= $4 THEN attachment.content END),
-                COALESCE(octet_length(attachment.content) > $4, FALSE)
-            FROM public.test_step_attachment AS attachment
-            JOIN public.test_step AS step ON step.id = attachment."stepId"
-            JOIN public.test_result AS result ON result.id = step."testResultId"
-            JOIN public.test_run AS run ON run.id = result."testRunId"
-            WHERE run.id = $1 AND (run."projectId" = $2 OR ($2 = 'default' AND run."projectId" IS NULL))
-              AND attachment.id::text = $3
-        "#, params).await.map_err(read_error)?;
-    }
-    let attachment = match row {
-        Some(row) if row.get::<_, bool>(1) => {
+    let attachment = match fetch_attachment(&*state.db, tables, &project, run_id, &id, limit)
+        .await
+        .map_err(read_error)?
+    {
+        Some(attachment) if attachment.too_large => {
             return Err(ApiError(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "ATTACHMENT_TOO_LARGE",
                 "Inline attachment exceeds reader limit".into(),
             ));
         }
-        Some(row) => row.get::<_, Value>(0),
+        Some(attachment) => attachment_json(&attachment),
         None => Value::Null,
     };
     Ok(Json(
         json!({"projectId": project, "runId": run_id, "attachment": attachment}),
     ))
+}
+
+fn attachment_json(attachment: &StoredAttachment) -> Value {
+    let row = &attachment.row;
+    let text = |name| row.get::<_, Option<&str>>(name);
+    let mut payload = json!({
+        "id": text("id"), "name": text("name"), "type": text("type"), "source": text("source"),
+    });
+    match &attachment.content {
+        StoredContent::Bytes(content) => {
+            for name in [
+                "storageType",
+                "storageBucket",
+                "storageConnectionId",
+                "objectKey",
+                "checksum",
+            ] {
+                payload[name] = json!(text(name));
+            }
+            payload["size"] = json!(row.get::<_, Option<i32>>("size"));
+            payload["contentBase64"] =
+                json!(content.as_ref().map(|content| STANDARD.encode(content)));
+        }
+        StoredContent::Text(content) => payload["contentText"] = json!(content),
+    }
+    payload
 }
 
 fn read_error(error: tokio_postgres::Error) -> ApiError {

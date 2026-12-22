@@ -1,5 +1,4 @@
-# Opt-in migration candidate. Apply after the Community base and, when used,
-# the Enterprise overlay. This wiring assumes an isolated test installation.
+# Opt-in migration candidate. Apply after docker-compose.yml in an isolated test installation.
 #
 # Every gate below stays off unless the environment says otherwise, which is
 # also what the backend does when a variable is absent. Listing them all keeps

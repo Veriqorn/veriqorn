@@ -21,24 +21,24 @@ pub(super) struct ProviderReply {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct PromptInput {
-    project_id: String,
-    test_run_id: u64,
-    result_id: String,
-    test_name: String,
-    failure_message: String,
-    stack_trace: String,
-    evidence: Vec<PromptEvidence>,
+pub(crate) struct PromptInput {
+    pub(crate) project_id: String,
+    pub(crate) test_run_id: u64,
+    pub(crate) result_id: String,
+    pub(crate) test_name: String,
+    pub(crate) failure_message: String,
+    pub(crate) stack_trace: String,
+    pub(crate) evidence: Vec<PromptEvidence>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PromptEvidence {
-    source: String,
-    title: String,
-    uri: String,
-    snippet: Option<String>,
-    relevance_score: f64,
+pub(crate) struct PromptEvidence {
+    pub(crate) source: String,
+    pub(crate) title: String,
+    pub(crate) uri: String,
+    pub(crate) snippet: Option<String>,
+    pub(crate) relevance_score: f64,
 }
 
 fn prefix(value: &str, limit: usize) -> Option<&str> {
@@ -55,7 +55,7 @@ fn prefix(value: &str, limit: usize) -> Option<&str> {
     Some(value)
 }
 
-fn prompt(input: &PromptInput) -> Option<String> {
+pub(crate) fn prompt(input: &PromptInput) -> Option<String> {
     if input.evidence.len() > 1000
         || input.test_name.len() + input.failure_message.len() + input.stack_trace.len() > 262144
     {
@@ -333,9 +333,9 @@ pub(super) async fn parse_provider_reply(
 }
 
 #[derive(Deserialize)]
-struct Evidence {
-    title: String,
-    source: String,
+pub(crate) struct Evidence {
+    pub(crate) title: String,
+    pub(crate) source: String,
 }
 
 fn title_without_extension(title: &str) -> &str {
@@ -369,6 +369,29 @@ fn describe_evidence(evidence: &Evidence) -> String {
     }
 }
 
+/// The summary and the likely causes that the evidence shows without a model.
+pub(crate) fn synthesis(run_id: &str, evidence: &[Evidence]) -> (String, Vec<String>) {
+    if evidence.is_empty() {
+        return (
+            "No ranked evidence found for this failure context.".to_owned(),
+            vec![
+                "Insufficient indexed evidence for deterministic hypothesis generation.".to_owned(),
+            ],
+        );
+    }
+    let count = evidence.len();
+    let summary = format!(
+        "Likely failure area identified from {count} ranked evidence item(s) for run {run_id}."
+    );
+    let causes = evidence
+        .iter()
+        .take(5)
+        .enumerate()
+        .map(|(index, evidence)| format!("{}. {}", index + 1, describe_evidence(evidence)))
+        .collect();
+    (summary, causes)
+}
+
 pub async fn synthesize(
     State(state): State<ComputeState>,
     headers: HeaderMap,
@@ -396,28 +419,7 @@ pub async fn synthesize(
             "Invalid failure evidence".into(),
         ));
     }
-    let (summary, causes) = if input.evidence.is_empty() {
-        (
-            "No ranked evidence found for this failure context.".to_owned(),
-            vec![
-                "Insufficient indexed evidence for deterministic hypothesis generation.".to_owned(),
-            ],
-        )
-    } else {
-        let count = input.evidence.len();
-        let summary = format!(
-            "Likely failure area identified from {count} ranked evidence item(s) for run {}.",
-            input.run_id
-        );
-        let causes = input
-            .evidence
-            .iter()
-            .take(5)
-            .enumerate()
-            .map(|(index, evidence)| format!("{}. {}", index + 1, describe_evidence(evidence)))
-            .collect::<Vec<_>>();
-        (summary, causes)
-    };
+    let (summary, causes) = synthesis(&input.run_id, &input.evidence);
     Ok(Json(
         json!({"runId": input.run_id, "summary": summary, "likelyRootCauses": causes}),
     ))

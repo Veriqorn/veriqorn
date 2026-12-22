@@ -18,16 +18,16 @@ pub(super) struct DocumentFrequencyRequest {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct DocumentFrequencyEntry {
-    token: String,
-    count: u32,
+pub(crate) struct DocumentFrequencyEntry {
+    pub(crate) token: String,
+    pub(crate) count: u32,
 }
 
 fn valid_project_id(project_id: &str) -> bool {
     !project_id.is_empty() && project_id.len() <= 64 && !project_id.contains(':')
 }
 
-fn compute_document_frequency(chunks: &[Vec<String>]) -> Vec<DocumentFrequencyEntry> {
+pub(crate) fn compute_document_frequency(chunks: &[Vec<String>]) -> Vec<DocumentFrequencyEntry> {
     let mut entries: Vec<DocumentFrequencyEntry> = Vec::new();
     let mut positions: HashMap<String, usize> = HashMap::new();
     for chunk in chunks {

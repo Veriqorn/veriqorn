@@ -1,32 +1,24 @@
-# Community Core and Enterprise extensions
+# Extension architecture
 
-Veriqorn follows an open-core model. The Community Core is published under
-Apache-2.0 and can run without a product license. Enterprise capabilities are
-separate, proprietary extensions installed alongside the Core.
+Veriqorn is open source under [Apache-2.0](../LICENSE). The
+[contracts package](../packages/contracts) defines API and domain types. The
+[extension SDK](../packages/extension-sdk) defines how extensions register
+their routes, UI contributions, schema contributions, and services.
 
-## Stable boundary
+## Frontend extensions
 
-The public contracts package defines product-facing API and domain types. The
-extension SDK defines the supported integration boundary between the Core and
-an extension. Extensions register their own routes, UI contributions, schema
-contributions, and service implementations through that SDK.
+The frontend discovers bundled modules through the same-origin
+`/extensions/manifest.json` static file. The manifest has
+`schemaVersion: 1` and an `extensions` array. Each entry includes `id`,
+`version`, `module`, `sdkApiVersion`, and `requiresCore`. The
+`module` URL must point to a JavaScript module under `/extensions/` on the
+frontend origin. The module exports an extension as `extension` or as its
+default export. The ID, version, and SDK API version must match the entry.
 
-Core does not contain Enterprise implementation code or license-issuer
-material. It discovers installed extensions at runtime and exposes only the
-capabilities supplied by those extensions.
-
-## Licensing at runtime
-
-An Enterprise installation receives a signed license document containing
-entitlements, such as `ai.analysis`, `ai.rag`, or `sso`. The application
-verifies that document locally with a public key; it does not need to contact a
-license server to make ordinary entitlement decisions. An extension checks an
-entitlement through the shared capability layer before serving a protected
-feature.
-
-This runtime product license is separate from the Apache-2.0 source license:
-the former enables an installed Enterprise capability, while the latter governs
-use of the public Community Core source code.
+Each loaded module can contribute navigation, pages, settings, and result
+detail tabs. Supply the manifest and module files with the frontend build.
+The server implements the feature APIs called by the modules. User access to
+project data continues to follow the application permission model.
 
 ## Contributions
 

@@ -19,7 +19,6 @@ import type { ApiClient } from '@/lib/api'
 import { isRecord, unwrapApiData } from '@/lib/api'
 import { encodeProjectId, normalizeProjectId, resolvePreferredProjectId } from '@/lib/project-paths'
 import type {
-  AiAnalysisCapabilitiesResponse,
   DashboardConfig,
   DashboardMeta,
   DashboardMetaOption,
@@ -280,7 +279,7 @@ export const normalizeResultsResponse = (value: unknown): TestResultsResponse =>
   const items = Array.isArray(record.items) ? record.items.map(normalizeResult) : []
   const meta = normalizeResultsMeta(record.meta, toStringValue(record.runId))
 
-  return testResultsResponseSchema.parse({
+  const parsed = testResultsResponseSchema.parse({
     items,
     meta: {
       ...meta,
@@ -288,6 +287,19 @@ export const normalizeResultsResponse = (value: unknown): TestResultsResponse =>
     },
     total: toNumber(record.total, items.length),
   })
+
+  // The shared contract has no files of a result and drops unknown keys.
+  const rawItems: unknown[] = Array.isArray(record.items) ? record.items : []
+  return {
+    ...parsed,
+    items: parsed.items.map((item, index) => {
+      const raw = rawItems[index]
+      return {
+        ...item,
+        attachments: isRecord(raw) && Array.isArray(raw.attachments) ? raw.attachments.map(normalizeAttachment) : [],
+      }
+    }),
+  }
 }
 
 const normalizeWidgetLayout = (value: unknown): DashboardWidgetLayout | undefined => {
@@ -472,7 +484,6 @@ const buildSearchParams = (entries: Array<[string, null | number | string | unde
 const projectApiPath = (projectId: string) => `/api/v1/projects/${encodeProjectId(projectId)}`
 
 export const queryKeys = {
-  aiCapabilities: () => ['ai-analysis', 'capabilities'] as const,
   projectDashboard: (projectId: string) => ['projects', normalizeProjectId(projectId), 'dashboard'] as const,
   projectDashboardMeta: (projectId: string) =>
     [...queryKeys.projectDashboard(projectId), 'meta'] as const,
@@ -553,59 +564,6 @@ export const getLogoQueryOptions = (apiClient: ApiClient) =>
     },
     queryKey: queryKeys.settingsLogo(),
     staleTime: 5 * 60_000,
-  })
-
-export const getCapabilitiesQueryOptions = (apiClient: ApiClient) =>
-  queryOptions({
-    queryFn: async () => {
-      const payload = await apiClient.get<AiAnalysisCapabilitiesResponse>('/api/v1/ai/capabilities')
-      return unwrapApiData(payload)
-    },
-    queryKey: queryKeys.aiCapabilities(),
-    staleTime: 60_000,
-  })
-
-export const getAiLicenseConfigQueryOptions = (apiClient: ApiClient) =>
-  queryOptions({
-    queryFn: async () => {
-      const [modePayload, licensePayload] = await Promise.all([
-        apiClient.get<unknown>('/api/v1/settings/aiAnalysisMode'),
-        apiClient.get<unknown>('/api/v1/settings/aiAnalysisLicense'),
-      ])
-
-      const modeData = unwrapApiData(modePayload)
-      const licenseData = unwrapApiData(licensePayload)
-      const rawLicenseValue = isRecord(licenseData) ? licenseData.value : null
-      const signedLicense =
-        isRecord(rawLicenseValue) && isRecord(rawLicenseValue.payload) ? rawLicenseValue : null
-      const payload = signedLicense && isRecord(signedLicense.payload) ? signedLicense.payload : null
-
-      return {
-        hasStoredLicense:
-          isRecord(licenseData) &&
-          (typeof licenseData.value === 'string'
-            ? licenseData.value.trim().length > 0
-            : isRecord(licenseData.value)),
-        license:
-          payload &&
-          typeof payload.licenseId === 'string' &&
-          typeof payload.customer === 'string' &&
-          typeof payload.issuedAt === 'string'
-            ? {
-                customer: payload.customer,
-                expiresAt: typeof payload.expiresAt === 'string' ? payload.expiresAt : null,
-                issuedAt: payload.issuedAt,
-                licenseId: payload.licenseId,
-              }
-            : null,
-        mode:
-          isRecord(modeData) && typeof modeData.value === 'string'
-            ? modeData.value.trim()
-            : '',
-      }
-    },
-    queryKey: ['ai-analysis', 'license-config'],
-    staleTime: 60_000,
   })
 
 export const getProjectDashboardsQueryOptions = (apiClient: ApiClient, projectId: string) =>

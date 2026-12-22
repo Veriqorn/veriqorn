@@ -42,7 +42,6 @@ services:
       PLATFORM_VERSION: ${PLATFORM_VERSION:-latest}
       PLATFORM_UPDATE_AGENT_URL: ${PLATFORM_UPDATE_AGENT_URL:-http://update-agent:8787}
       PLATFORM_UPDATE_AGENT_TOKEN: ${PLATFORM_UPDATE_AGENT_TOKEN:-}
-      AI_ANALYSIS_LICENSE_PUBLIC_KEY: ${AI_ANALYSIS_LICENSE_PUBLIC_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -92,7 +91,6 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./docker-compose.yml:/install/docker-compose.yml:ro
-      - ./compose.enterprise.yml:/install/compose.enterprise.yml:ro
       - ./.env:/install/.env:rw
       - update_agent_state:/state
 

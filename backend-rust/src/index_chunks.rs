@@ -93,7 +93,7 @@ mod tests {
 
     #[tokio::test]
     async fn endpoint_checks_auth_and_body_limit() {
-        let app = crate::compute_routes().with_state(ComputeState {
+        let app = crate::sidecar::compute_routes().with_state(ComputeState {
             token: Arc::from("secret"),
         });
         let make_request = |auth: &str, body: String| {

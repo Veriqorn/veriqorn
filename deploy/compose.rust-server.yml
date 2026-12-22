@@ -1,0 +1,200 @@
+# Veriqorn on the Rust server, without the Bun backend. A complete stack: use it
+# alone, not on top of docker-compose.yml. See RUST-SERVER.md.
+#
+#   docker compose --env-file .env.rust -f compose.rust-server.yml up -d --build
+#
+# Caddy is the only service with published ports. It serves the web interface and
+# the API from one origin, VERIQORN_PUBLIC_URL.
+name: veriqorn-rust
+
+services:
+  server:
+    image: ${VERIQORN_SERVER_IMAGE:-veriqorn-server}:${VERIQORN_IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: backend-rust/Dockerfile
+      target: server
+      args:
+        RUST_BUILDER_IMAGE: ${RUST_BUILDER_IMAGE:-rust:1.98.1-alpine}
+    restart: unless-stopped
+    # The server finishes open requests for up to 8 seconds.
+    stop_grace_period: 15s
+    read_only: true
+    volumes:
+      # Uploads stay here while they are imported. Keep 1 GiB of disk free.
+      - server_tmp:/tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/veriqorn-server", "--healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      # The first start creates or takes over the database before it listens.
+      start_period: 10m
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-test_ops}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      TRACE_TOKEN_SECRET: ${TRACE_TOKEN_SECRET:?TRACE_TOKEN_SECRET is required}
+      VERIQORN_STORAGE_ENCRYPTION_KEY: ${VERIQORN_STORAGE_ENCRYPTION_KEY:?VERIQORN_STORAGE_ENCRYPTION_KEY is required}
+      # Required for the first start of an empty database only.
+      BACKEND_BOOTSTRAP_ADMIN_EMAIL: ${BACKEND_BOOTSTRAP_ADMIN_EMAIL:-}
+      BACKEND_BOOTSTRAP_ADMIN_PASSWORD: ${BACKEND_BOOTSTRAP_ADMIN_PASSWORD:-}
+      # An empty value counts as unset. The server alone runs no migrations.
+      BACKEND_RUN_MIGRATIONS: ${BACKEND_RUN_MIGRATIONS:-true}
+      MINIO_ENABLED: ${MINIO_ENABLED:-true}
+      # Required once, to take over a database of the Bun backend.
+      BACKEND_BUN_TIME_ZONE: ${BACKEND_BUN_TIME_ZONE:-}
+      CORS_ORIGINS: ${VERIQORN_PUBLIC_URL:-http://localhost:8080}
+      FRONTEND_URL: ${VERIQORN_PUBLIC_URL:-http://localhost:8080}
+      # Empty: secure cookies follow the scheme of VERIQORN_PUBLIC_URL.
+      BACKEND_SECURE_COOKIES: ${BACKEND_SECURE_COOKIES:-}
+      # Caddy is the one proxy in front of the server.
+      BACKEND_TRUST_PROXY: ${BACKEND_TRUST_PROXY:-1}
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: "9000"
+      MINIO_USE_SSL: "false"
+      MINIO_ACCESS_KEY: ${MINIO_SERVICE_ACCESS_KEY:?MINIO_SERVICE_ACCESS_KEY is required}
+      MINIO_SECRET_KEY: ${MINIO_SERVICE_SECRET_KEY:?MINIO_SERVICE_SECRET_KEY is required}
+      # Empty means no outbound requests at all.
+      OUTBOUND_ALLOWED_HOSTS: ${OUTBOUND_ALLOWED_HOSTS:-}
+      OUTBOUND_PRIVATE_ALLOWED_ORIGINS: ${OUTBOUND_PRIVATE_ALLOWED_ORIGINS:-}
+      PLATFORM_VERSION: ${PLATFORM_VERSION:-dev}
+      # Optional. An empty value means the default of the server.
+      JWT_ISSUER: ${JWT_ISSUER:-}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-}
+      TRACE_TOKEN_TTL_SECONDS: ${TRACE_TOKEN_TTL_SECONDS:-}
+      COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
+      TEST_RERUN_AGENT_ENDPOINT: ${TEST_RERUN_AGENT_ENDPOINT:-}
+      ALLURE_ATTACHMENT_INLINE_MAX_BYTES: ${ALLURE_ATTACHMENT_INLINE_MAX_BYTES:-}
+      BACKEND_TEMP_DIR: /tmp
+      # Empty: imports from a directory of the server are off.
+      ALLURE_IMPORT_ROOT: ${ALLURE_IMPORT_ROOT:-}
+      LOCAL_REPOSITORY_ROOTS: ${LOCAL_REPOSITORY_ROOTS:-}
+      VERIQORN_AI_SEARCH_ENGINE: ${VERIQORN_AI_SEARCH_ENGINE:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+  # Static files of the web interface.
+  frontend:
+    image: ${VERIQORN_FRONTEND_IMAGE:-veriqorn-frontend}:${VERIQORN_IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: frontend/Dockerfile
+    restart: unless-stopped
+    environment:
+      VITE_API_URL: ${VERIQORN_PUBLIC_URL:-http://localhost:8080}
+      VITE_KB_URL: ${NEXT_PUBLIC_KB_URL:-http://localhost:5174}
+      PLATFORM_VERSION: ${PLATFORM_VERSION:-dev}
+
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    ports:
+      - "${VERIQORN_BIND_ADDRESS:-127.0.0.1}:${VERIQORN_HTTP_PORT:-8080}:80"
+      - "${VERIQORN_BIND_ADDRESS:-127.0.0.1}:${VERIQORN_HTTPS_PORT:-8443}:443"
+    environment:
+      # ":80" serves plain HTTP. A public DNS name turns on automatic TLS.
+      VERIQORN_SITE_ADDRESS: ${VERIQORN_SITE_ADDRESS:-:80}
+    volumes:
+      - ./Caddyfile.rust-server:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+      - server
+
+  postgres:
+    # A volume that the Bun installation made needs its TimescaleDB image here.
+    image: ${VERIQORN_POSTGRES_IMAGE:-postgres:14-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-test_ops}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # TCP, because the first start runs a temporary server on the socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  minio:
+    image: minio/minio:RELEASE.2024-06-13T22-53-53Z
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+    command: server --console-address ":9001" /data
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # The same setup as in docker-compose.yml. Change both together.
+  minio-init:
+    image: minio/mc:RELEASE.2024-06-12T14-34-03Z
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+      MINIO_SERVICE_ACCESS_KEY: ${MINIO_SERVICE_ACCESS_KEY:?MINIO_SERVICE_ACCESS_KEY is required}
+      MINIO_SERVICE_SECRET_KEY: ${MINIO_SERVICE_SECRET_KEY:?MINIO_SERVICE_SECRET_KEY is required}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        reject_json_breaking() {
+          case $$2 in
+            *'"'*|*\\*) echo "$$1 must not contain a double quote or a backslash" >&2; exit 2 ;;
+          esac
+        }
+        reject_leading_dash() {
+          case $$2 in
+            -*) echo "$$1 must not begin with '-'" >&2; exit 2 ;;
+          esac
+        }
+        reject_json_breaking MINIO_ROOT_USER "$$MINIO_ROOT_USER"
+        reject_json_breaking MINIO_ROOT_PASSWORD "$$MINIO_ROOT_PASSWORD"
+        reject_leading_dash MINIO_SERVICE_ACCESS_KEY "$$MINIO_SERVICE_ACCESS_KEY"
+        reject_leading_dash MINIO_SERVICE_SECRET_KEY "$$MINIO_SERVICE_SECRET_KEY"
+        printf '{"url":"http://minio:9000","accessKey":"%s","secretKey":"%s","api":"s3v4","path":"auto"}' \
+          "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" | mc alias import local
+        mc mb --ignore-existing local/artifacts
+        mc mb --ignore-existing local/traces
+        mc mb --ignore-existing local/screenshots
+        printf '%s' '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket"],"Resource":["arn:aws:s3:::artifacts","arn:aws:s3:::traces","arn:aws:s3:::screenshots"]},{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],"Resource":["arn:aws:s3:::artifacts/*","arn:aws:s3:::traces/*","arn:aws:s3:::screenshots/*"]}]}' > /tmp/veriqorn-app-policy.json
+        mc admin policy create local veriqorn-app /tmp/veriqorn-app-policy.json || true
+        mc admin user info local "$$MINIO_SERVICE_ACCESS_KEY" >/dev/null 2>&1 \
+          || mc admin user add local "$$MINIO_SERVICE_ACCESS_KEY" "$$MINIO_SERVICE_SECRET_KEY"
+        mc admin policy attach local veriqorn-app --user "$$MINIO_SERVICE_ACCESS_KEY" || true
+        case $$(mc admin policy entities local --user "$$MINIO_SERVICE_ACCESS_KEY") in
+          *veriqorn-app*) ;;
+          *) echo "veriqorn-app policy is not attached to the service account" >&2; exit 1 ;;
+        esac
+
+volumes:
+  # Not the names of docker-compose.yml: an installation of the Bun backend is
+  # taken over only when the operator names its volumes. See RUST-SERVER.md.
+  postgres_data:
+    name: ${VERIQORN_POSTGRES_VOLUME:-veriqorn-rust-postgres-data}
+  minio_data:
+    name: ${VERIQORN_MINIO_VOLUME:-veriqorn-rust-minio-data}
+  caddy_data:
+  caddy_config:
+  server_tmp:

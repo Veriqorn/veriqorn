@@ -6,15 +6,16 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_postgres::{Client, Error};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct NewApiKey {
-    key_hash: String,
-    key_prefix: String,
-    name: String,
-    expires_at: Option<String>,
-    time_zone: String,
+pub(crate) struct NewApiKey {
+    pub(crate) key_hash: String,
+    pub(crate) key_prefix: String,
+    pub(crate) name: String,
+    pub(crate) expires_at: Option<String>,
+    pub(crate) time_zone: String,
 }
 
 fn write_failed(_: tokio_postgres::Error) -> ApiError {
@@ -49,8 +50,26 @@ pub(super) async fn create(
             "Invalid API key".into(),
         ));
     }
-    let writer = api_key_writer(&state)?;
-    let row = writer
+    let key = insert_api_key(api_key_writer(&state)?, user_id, &input)
+        .await
+        .map_err(write_failed)?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                "USER_NOT_FOUND",
+                "User not found".into(),
+            )
+        })?;
+    Ok(Json(json!({"userId": user_id, "key": key})))
+}
+
+/// Stores a key and returns it, or `None` when the account does not exist.
+pub(crate) async fn insert_api_key(
+    client: &Client,
+    user_id: i32,
+    input: &NewApiKey,
+) -> Result<Option<Value>, Error> {
+    let row = client
         .query_opt(
             r#"
         WITH inserted AS (
@@ -69,17 +88,8 @@ pub(super) async fn create(
                 &input.time_zone,
             ],
         )
-        .await
-        .map_err(write_failed)?
-        .ok_or_else(|| {
-            ApiError(
-                StatusCode::NOT_FOUND,
-                "USER_NOT_FOUND",
-                "User not found".into(),
-            )
-        })?;
-    let key: Value = row.get(0);
-    Ok(Json(json!({"userId": user_id, "key": key})))
+        .await?;
+    Ok(row.map(|row| row.get(0)))
 }
 
 pub(super) async fn revoke(
@@ -88,16 +98,27 @@ pub(super) async fn revoke(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     require_internal_token(&state.token, &headers)?;
-    let deleted = api_key_writer(&state)?
+    let deleted = delete_api_key(api_key_writer(&state)?, user_id, key_id)
+        .await
+        .map_err(write_failed)?;
+    Ok(Json(
+        json!({"userId": user_id, "keyId": key_id, "deleted": deleted}),
+    ))
+}
+
+/// Deletes a key that belongs to the account.
+pub(crate) async fn delete_api_key(
+    client: &Client,
+    user_id: i32,
+    key_id: i32,
+) -> Result<bool, Error> {
+    let deleted = client
         .execute(
             "DELETE FROM public.api_key WHERE id = $1 AND \"userId\" = $2",
             &[&key_id, &user_id],
         )
-        .await
-        .map_err(write_failed)?;
-    Ok(Json(
-        json!({"userId": user_id, "keyId": key_id, "deleted": deleted == 1}),
-    ))
+        .await?;
+    Ok(deleted == 1)
 }
 
 pub(super) async fn list(
@@ -113,8 +134,19 @@ pub(super) async fn list(
             "Rust read capacity is full".into(),
         )
     })?;
-    let row = state
-        .db
+    let keys = fetch_api_keys(&state.db, user_id).await.map_err(|_| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "API_KEY_LOOKUP_UNAVAILABLE",
+            "Unable to list API keys".into(),
+        )
+    })?;
+    Ok(Json(json!({"userId": user_id, "keys": keys})))
+}
+
+/// Lists the keys of an account, newest first. Hashes are never returned.
+pub(crate) async fn fetch_api_keys(client: &Client, user_id: i32) -> Result<Value, Error> {
+    let row = client
         .query_one(
             r#"
         SELECT COALESCE(json_agg(keys ORDER BY "createdAt" DESC), '[]'::json)
@@ -125,14 +157,6 @@ pub(super) async fn list(
     "#,
             &[&user_id],
         )
-        .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "API_KEY_LOOKUP_UNAVAILABLE",
-                "Unable to list API keys".into(),
-            )
-        })?;
-    let keys: Value = row.get(0);
-    Ok(Json(json!({"userId": user_id, "keys": keys})))
+        .await?;
+    Ok(row.get(0))
 }

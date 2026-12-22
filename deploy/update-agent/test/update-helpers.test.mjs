@@ -9,7 +9,7 @@ const directories = [];
 const temporaryEnv = async () => {
   const directory = await io.mkdtemp(join(tmpdir(), 'veriqorn-updater-test-'));
   directories.push(directory);
-  const file = join(directory, '.env.enterprise');
+  const file = join(directory, '.env.override');
   await io.writeFile(file, 'PLATFORM_VERSION=v0.2.33\nPRESERVED=unchanged\n');
   return file;
 };
@@ -24,8 +24,8 @@ afterEach(async () => {
 
 const signatureOptions = {
   cosignImage: 'cosign:test',
-  cosignIdentity: 'https://github.com/Veriqorn/veriqorn-enterprise/.github/workflows/release-enterprise.yml@refs/tags/enterprise-v*',
-  image: 'ghcr.io/veriqorn/veriqorn-enterprise-backend@sha256:1234',
+  cosignIdentity: 'https://github.com/Veriqorn/demo/.github/workflows/release.yml@refs/tags/v*',
+  image: 'ghcr.io/veriqorn/demo-backend@sha256:1234',
 };
 
 test('public verification keeps the OIDC issuer and workflow identity checks', () => {
@@ -55,8 +55,8 @@ test('update errors redact both deployment secrets and authorization headers', (
 
 test('normal env persistence updates the version and digest but retains other keys', async () => {
   const file = await temporaryEnv();
-  await persistEnvValues(file, { PLATFORM_VERSION: 'v0.2.34', ENTERPRISE_BACKEND_IMAGE: 'image@sha256:1234' });
-  assert.equal(await io.readFile(file, 'utf8'), 'PLATFORM_VERSION=v0.2.34\nPRESERVED=unchanged\nENTERPRISE_BACKEND_IMAGE=image@sha256:1234\n');
+  await persistEnvValues(file, { PLATFORM_VERSION: 'v0.2.34', CUSTOM_BACKEND_IMAGE: 'image@sha256:1234' });
+  assert.equal(await io.readFile(file, 'utf8'), 'PLATFORM_VERSION=v0.2.34\nPRESERVED=unchanged\nCUSTOM_BACKEND_IMAGE=image@sha256:1234\n');
   await assert.rejects(io.access(file + '.next'), { code: 'ENOENT' });
 });
 

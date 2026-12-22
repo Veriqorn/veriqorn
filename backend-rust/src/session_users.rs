@@ -6,6 +6,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_postgres::{Client, Error};
 
 pub(super) fn valid_key_hash(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -47,15 +48,7 @@ pub(super) async fn read_session_user(
             "Rust read capacity is full".into(),
         )
     })?;
-    let row = state
-        .db
-        .query_opt(
-            r#"
-        SELECT json_build_object('sub', id::text, 'email', email, 'name', name, 'role', role::text)
-        FROM public."user" WHERE id = $1 AND COALESCE("sessionVersion", 0) = $2
-    "#,
-            &[&user_id, &version],
-        )
+    let user = fetch_session_user(&state.db, user_id, version)
         .await
         .map_err(|_| {
             ApiError(
@@ -64,7 +57,25 @@ pub(super) async fn read_session_user(
                 "Unable to read session user".into(),
             )
         })?;
-    Ok(row.map_or(Value::Null, |row| row.get::<_, Value>(0)))
+    Ok(user.unwrap_or(Value::Null))
+}
+
+/// Reads the account behind a session, or `None` when the session was revoked.
+pub(crate) async fn fetch_session_user(
+    client: &Client,
+    user_id: i32,
+    version: i32,
+) -> Result<Option<Value>, Error> {
+    let row = client
+        .query_opt(
+            r#"
+        SELECT json_build_object('sub', id::text, 'email', email, 'name', name, 'role', role::text)
+        FROM public."user" WHERE id = $1 AND COALESCE("sessionVersion", 0) = $2
+    "#,
+            &[&user_id, &version],
+        )
+        .await?;
+    Ok(row.map(|row| row.get(0)))
 }
 
 #[derive(Deserialize)]
@@ -93,16 +104,27 @@ pub(super) async fn lookup_api_key(
             "Rust read capacity is full".into(),
         )
     })?;
-    let row = state.db.query_opt(r#"
+    let key = fetch_api_key(&state.db, &input.key_hash)
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "API_KEY_LOOKUP_UNAVAILABLE",
+                "Unable to read API key user".into(),
+            )
+        })?;
+    Ok(Json(json!({"key": key})))
+}
+
+/// Reads an API key and its account by the SHA-256 hash of the raw key.
+pub(crate) async fn fetch_api_key(client: &Client, key_hash: &str) -> Result<Option<Value>, Error> {
+    let row = client.query_opt(r#"
         SELECT json_build_object('id', key.id, 'expiresAt', key."expiresAt",
             'user', json_build_object('sub', account.id::text, 'email', account.email, 'name', account.name, 'role', account.role::text))
         FROM public.api_key AS key JOIN public."user" AS account ON account.id = key."userId"
         WHERE key."keyHash" = $1
-    "#, &[&input.key_hash]).await.map_err(|_| ApiError(
-        StatusCode::SERVICE_UNAVAILABLE, "API_KEY_LOOKUP_UNAVAILABLE", "Unable to read API key user".into(),
-    ))?;
-    let key = row.map_or(Value::Null, |row| row.get::<_, Value>(0));
-    Ok(Json(json!({"key": key})))
+    "#, &[&key_hash]).await?;
+    Ok(row.map(|row| row.get(0)))
 }
 
 #[derive(Deserialize)]
@@ -134,23 +156,43 @@ pub(super) async fn touch_api_key(
             "Rust writes are disabled".into(),
         )
     })?;
-    let changed = writer
+    let updated = record_api_key_use(
+        writer,
+        input.id,
+        &input.key_hash,
+        &input.used_at,
+        &input.time_zone,
+    )
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "API_KEY_TOUCH_FAILED",
+            "Unable to update API key usage".into(),
+        )
+    })?;
+    Ok(Json(json!({"id": input.id, "updated": updated})))
+}
+
+/// Stores the last use of a key. Returns `false` when the key no longer exists,
+/// so a revoked key is never written back.
+pub(crate) async fn record_api_key_use(
+    client: &Client,
+    id: i32,
+    key_hash: &str,
+    used_at: &str,
+    time_zone: &str,
+) -> Result<bool, Error> {
+    let changed = client
         .execute(
             r#"
         UPDATE public.api_key SET "lastUsedAt" = $3::text::timestamptz AT TIME ZONE $4
         WHERE id = $1 AND "keyHash" = $2
     "#,
-            &[&input.id, &input.key_hash, &input.used_at, &input.time_zone],
+            &[&id, &key_hash, &used_at, &time_zone],
         )
-        .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "API_KEY_TOUCH_FAILED",
-                "Unable to update API key usage".into(),
-            )
-        })?;
-    Ok(Json(json!({"id": input.id, "updated": changed == 1})))
+        .await?;
+    Ok(changed == 1)
 }
 
 #[derive(Deserialize)]

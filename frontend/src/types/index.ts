@@ -526,40 +526,6 @@ export interface AiAnalysisContractsResponse {
   repositoryContexts: AiAnalysisRepositoryContext[];
 }
 
-export type AiAnalysisEditionMode = 'oss_stub' | 'pro_self_hosted' | 'open_self_hosted';
-
-export interface AiAnalysisFeatureAvailability {
-  enabled: boolean;
-  reason?: string;
-}
-
-export interface AiAnalysisCapabilitiesFeatures {
-  analysis: AiAnalysisFeatureAvailability;
-  indexing: AiAnalysisFeatureAvailability;
-  retrieval: AiAnalysisFeatureAvailability;
-  kibanaConnector: AiAnalysisFeatureAvailability;
-  sentryConnector: AiAnalysisFeatureAvailability;
-  grafanaConnector: AiAnalysisFeatureAvailability;
-}
-
-export interface AiAnalysisLicenseSummary {
-  licenseId: string;
-  customer: string;
-  issuedAt: string;
-  expiresAt: string | null;
-}
-
-export interface AiAnalysisCapabilitiesResponse {
-  mode: AiAnalysisEditionMode;
-  status: 'stub' | 'licensed' | 'invalid' | 'expired' | 'bundled';
-  bundledEntitlements?: string[];
-  licensed: boolean;
-  upgradeUrl: string | null;
-  message: string;
-  features: AiAnalysisCapabilitiesFeatures;
-  license: AiAnalysisLicenseSummary | null;
-}
-
 export interface AiRepositoryIndexRequest {
   repositoryIds?: string[];
   chunkSizeChars?: number;

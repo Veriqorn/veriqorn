@@ -6,6 +6,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_postgres::{Client, Error};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,8 +28,28 @@ pub(super) async fn list(
             "Rust read capacity is full".into(),
         )
     })?;
-    let row = state
-        .db
+    let projects = fetch_projects(&state.db, request.user_id, request.include_archived)
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PROJECT_LIST_UNAVAILABLE",
+                "Unable to list projects".into(),
+            )
+        })?;
+    Ok(Json(
+        json!({"userId": request.user_id, "includeArchived": request.include_archived, "projects": projects}),
+    ))
+}
+
+/// Lists the projects an account can open. Archived projects are returned only
+/// to platform administrators.
+pub(crate) async fn fetch_projects(
+    client: &Client,
+    user_id: i32,
+    include_archived: bool,
+) -> Result<Value, Error> {
+    let row = client
         .query_one(
             r#"
         SELECT COALESCE(json_agg(projects ORDER BY "isDefault" DESC, name ASC), '[]'::json)
@@ -46,18 +67,8 @@ pub(super) async fn list(
               ))
         ) AS projects
     "#,
-            &[&request.user_id, &request.include_archived],
+            &[&user_id, &include_archived],
         )
-        .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "PROJECT_LIST_UNAVAILABLE",
-                "Unable to list projects".into(),
-            )
-        })?;
-    let projects: Value = row.get(0);
-    Ok(Json(
-        json!({"userId": request.user_id, "includeArchived": request.include_archived, "projects": projects}),
-    ))
+        .await?;
+    Ok(row.get(0))
 }

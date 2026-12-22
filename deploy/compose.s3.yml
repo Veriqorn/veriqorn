@@ -15,8 +15,7 @@ services:
 
   update-agent:
     environment:
-      # The same overlays must be used by subsequent in-app updates. For
-      # Enterprise set this variable to include compose.enterprise.yml too.
+      # Subsequent in-app updates must use the same overlays.
       UPDATE_COMPOSE_FILES: ${UPDATE_COMPOSE_FILES:-/install/docker-compose.yml,/install/compose.s3.yml}
     volumes:
       - ./compose.s3.yml:/install/compose.s3.yml:ro
