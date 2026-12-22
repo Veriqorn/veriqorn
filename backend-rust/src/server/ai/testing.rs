@@ -150,6 +150,15 @@ pub struct AiServer {
 impl AiServer {
     /// `directories` are the ones that repositories may be in.
     pub async fn start(stubs: &[&Stub], directories: &[&Directory]) -> Self {
+        Self::start_with(stubs, directories, &[]).await
+    }
+
+    /// `extra` holds more environment variables.
+    pub async fn start_with(
+        stubs: &[&Stub],
+        directories: &[&Directory],
+        extra: &[(&str, &str)],
+    ) -> Self {
         let roots: Vec<_> = directories
             .iter()
             .map(|directory| directory.path().to_str().unwrap())
@@ -163,6 +172,7 @@ impl AiServer {
             .collect();
         environment.push(("LOCAL_REPOSITORY_ROOTS", &roots));
         environment.push(("VERIQORN_STORAGE_ENCRYPTION_KEY", &key));
+        environment.extend(extra);
         let server = TestServer::start_with(&environment).await;
         tokio::spawn(jobs::worker(server.state.clone()));
         let admin = server.admin().await;

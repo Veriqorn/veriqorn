@@ -152,15 +152,20 @@ impl Place {
         }
     }
 
-    /// Identifies the test with this name.
-    pub fn test(&self, name: &Checksum) -> Checksum {
+    pub fn parameters(&self) -> &Checksum {
+        &self.parameters
+    }
+
+    /// Identifies the test with this name and these `parameters` instead of the own
+    /// ones.
+    pub fn test(&self, name: &Checksum, parameters: &Checksum) -> Checksum {
         let mut all = digest::Context::new(&digest::SHA256);
         all.update(name);
         for label in &self.labels {
             all.update(label.as_ref().map_or(&[], |label| &label[..]));
             all.update(b";");
         }
-        all.update(&self.parameters);
+        all.update(parameters);
         let mut checksum = [0; 32];
         checksum.copy_from_slice(all.finish().as_ref());
         checksum

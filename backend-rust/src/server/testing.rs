@@ -180,6 +180,12 @@ impl TestServer {
         }
     }
 
+    /// The state of another server on the same database.
+    pub fn another(&self, extra: &[(&str, &str)]) -> ServerState {
+        let config = config(&self.database.server_url, extra);
+        ServerState::new(config, self.database.pool.clone())
+    }
+
     /// Serves the router on `listener`, for what `call` cannot do: an upgrade.
     pub fn serve_on(&self, listener: TcpListener) {
         let app = self.app.clone();

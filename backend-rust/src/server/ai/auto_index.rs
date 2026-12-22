@@ -1,10 +1,12 @@
 //! Indexes the system project again when its sources change: at an interval,
 //! after a change of a local directory, or when a webhook arrives.
+//!
+//! Every server on a database does this. The table of the jobs tells them whether
+//! another one was first.
 
 use super::{
-    jobs::{self, Job},
-    read_setting,
-    repositories::{self, fingerprint, resolve_local},
+    jobs::{self, Change, Job},
+    read_setting, repositories,
 };
 use crate::server::{auth::project::DEFAULT_PROJECT_ID, error::HttpError, state::ServerState};
 use chrono::{SecondsFormat, Utc};
@@ -64,6 +66,10 @@ impl Config {
         self.enabled && self.mode != "webhook"
     }
 
+    fn poll_interval(&self) -> Duration {
+        Duration::from_secs(u64::from(self.poll_minutes) * 60)
+    }
+
     fn watches(&self) -> bool {
         self.enabled && self.watch
     }
@@ -91,23 +97,27 @@ struct Status {
     last_run: Option<(String, String)>,
     next_poll: Option<(Instant, String)>,
     next_watch: Option<Instant>,
-    /// The fingerprints of the local repositories.
+    /// The fingerprints of the local repositories, up to the last change that was
+    /// dealt with.
     watched: BTreeMap<String, String>,
     errors: Vec<String>,
     note: Option<String>,
 }
 
 impl Status {
-    fn plan_poll(&mut self, now: Instant) {
+    /// Plans the next poll. `age` is the time since the last one.
+    fn plan_poll(&mut self, now: Instant, age: Duration) {
         let config = self.config.as_ref().filter(|config| config.polls());
         self.next_poll = config.map(|config| {
-            let interval = Duration::from_secs(u64::from(config.poll_minutes) * 60);
-            let at = Utc::now() + interval;
-            (
-                now + interval,
-                at.to_rfc3339_opts(SecondsFormat::Millis, true),
-            )
+            let pause = config.poll_interval().saturating_sub(age).max(TICK);
+            let at = Utc::now() + pause;
+            (now + pause, at.to_rfc3339_opts(SecondsFormat::Millis, true))
         });
+    }
+
+    fn started(&mut self, job: &Job, source: &str) {
+        self.last_run = Some((crate::server::timestamps::now(), job.id.clone()));
+        self.note = Some(format!("Last auto-index run was triggered by {source}."));
     }
 }
 
@@ -150,9 +160,7 @@ pub async fn run(state: ServerState) {
 pub async fn trigger(state: &ServerState, source: &str) -> Result<Job, HttpError> {
     let project = super::active_project(state, None).await?;
     let job = jobs::enqueue(state, project, Vec::new()).await?;
-    let mut status = state.ai.auto_index.status();
-    status.last_run = Some((crate::server::timestamps::now(), job.id.clone()));
-    status.note = Some(format!("Last auto-index run was triggered by {source}."));
+    state.ai.auto_index.status().started(&job, source);
     Ok(job)
 }
 
@@ -176,56 +184,81 @@ pub async fn tick(state: &ServerState, now: Instant) -> Result<(), HttpError> {
             status.next_watch = None;
             status.watched.clear();
             status.errors.clear();
-            status.plan_poll(now);
+            status.plan_poll(now, Duration::ZERO);
         }
         let due = |at: Option<Instant>| at.is_none_or(|at| now >= at);
         let poll = status.next_poll.as_ref().is_some_and(|(at, _)| now >= *at);
         (poll, due(status.next_watch))
     };
-    let mut source = poll.then_some("the poller");
-    if let Some(config) = config.filter(|config| config.watches() && watch) {
-        let (watched, errors) = scan(state).await?;
-        let mut status = runtime.status();
-        let changed = |(id, new): (&String, &String)| {
-            let old = status.watched.get(id);
-            old.is_some_and(|old| old != new)
-        };
-        if watched.iter().any(changed) {
-            source = source.or(Some("the watcher"));
-        }
-        status.watched = watched;
-        status.errors = errors;
-        let interval = Duration::from_secs(u64::from(config.watch_minutes) * 60);
-        status.next_watch = Some(now + interval);
+    let mut started = false;
+    if let Some(config) = config.as_ref().filter(|config| config.watches() && watch) {
+        started = look(state, config, now).await?;
     }
-    if let Some(source) = source {
-        runtime.status().plan_poll(now);
-        trigger(state, source).await?;
+    if started {
+        runtime.status().plan_poll(now, Duration::ZERO);
+    } else if let Some(config) = config.filter(|_| poll) {
+        runtime.status().plan_poll(now, Duration::ZERO);
+        // The clocks of the servers and their turns are not the same.
+        let pause = config.poll_interval() - TICK;
+        let project = super::active_project(state, None).await?;
+        match jobs::enqueue_after(state, project, pause).await? {
+            Ok(job) => runtime.status().started(&job, "the poller"),
+            Err(age) => runtime.status().plan_poll(now, age),
+        }
     }
     Ok(())
 }
 
-/// Looks at the local repositories of the system project.
-async fn scan(state: &ServerState) -> Result<(BTreeMap<String, String>, Vec<String>), HttpError> {
-    let repositories = repositories::configured(state, DEFAULT_PROJECT_ID).await?;
-    let mut errors = Vec::new();
-    let mut directories = Vec::new();
-    for repository in &repositories {
-        let Some((path, filter)) = repository.local() else {
-            continue;
-        };
-        match resolve_local(&state.config.ai.repository_roots, path) {
-            Some(root) => directories.push((repository.id.clone(), root, filter.clone())),
-            None => errors.push(format!("{}: localPath is not readable", repository.id)),
+/// Looks for changes of the local repositories. `true` when it has started a job.
+async fn look(state: &ServerState, config: &Config, now: Instant) -> Result<bool, HttpError> {
+    let runtime = &state.ai.auto_index;
+    let (mut watched, errors) = scan(state).await?;
+    let old = runtime.status().watched.clone();
+    let mut changed = watched.clone();
+    changed.retain(|id, new| old.get(id).is_some_and(|old| old != new));
+    let mut pause = Duration::from_secs(u64::from(config.watch_minutes) * 60);
+    let mut added = None;
+    if !changed.is_empty() {
+        let project = super::active_project(state, None).await?;
+        match jobs::enqueue_change(state, project, &changed).await? {
+            Change::Job(job) => added = Some(job),
+            Change::Indexed => {}
+            Change::Later => {
+                // The next look finds the same change.
+                let ids = changed.keys();
+                watched.extend(ids.map(|id| (id.clone(), old[id].clone())));
+                pause = pause.min(TICK);
+            }
         }
     }
+    let mut status = runtime.status();
+    status.watched = watched;
+    status.errors = errors;
+    status.next_watch = Some(now + pause);
+    if let Some(job) = &added {
+        status.started(job, "the watcher");
+    }
+    Ok(added.is_some())
+}
+
+/// Looks at the local repositories of the system project.
+async fn scan(state: &ServerState) -> Result<(BTreeMap<String, String>, Vec<String>), HttpError> {
+    let repositories = repositories::known(state, DEFAULT_PROJECT_ID).await?;
+    let roots = state.config.ai.repository_roots.clone();
     let watched = tokio::task::spawn_blocking(move || {
-        directories
-            .into_iter()
-            .map(|(id, root, filter)| (id, fingerprint(&root, &filter)))
-            .collect()
+        let (mut fingerprints, mut errors) = (BTreeMap::new(), Vec::new());
+        for (id, local) in repositories::locals(&repositories, &roots) {
+            match local {
+                Some(local) => {
+                    fingerprints.insert(id, local.fingerprint());
+                }
+                None => errors.push(format!("{id}: localPath is not readable")),
+            }
+        }
+        errors.sort();
+        (fingerprints, errors)
     });
-    Ok((watched.await.map_err(HttpError::internal)?, errors))
+    watched.await.map_err(HttpError::internal)
 }
 
 #[cfg(test)]

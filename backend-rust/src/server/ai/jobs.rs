@@ -135,7 +135,8 @@ pub async fn list(state: &ServerState) -> Result<Vec<Job>, HttpError> {
 }
 
 /// Adds a job for an active project. A job that waits and does the same is
-/// returned instead of a new one.
+/// returned instead of a new one. One that runs may have read the sources already,
+/// so it does not count.
 pub async fn enqueue(
     state: &ServerState,
     project: String,
@@ -148,6 +149,91 @@ pub async fn enqueue(
     let mut db = state.db().await?;
     let transaction = db.transaction().await?;
     transaction.execute(LOCK, &[]).await?;
+    let job = add(&transaction, &project, &repositories).await?;
+    transaction.commit().await?;
+    state.ai.jobs.notify_one();
+    Ok(job)
+}
+
+/// Adds a job for all repositories of a project once in a while, however many
+/// servers ask for it. When there is one that waits, runs or was added less than
+/// `pause` ago, the error is its age.
+pub async fn enqueue_after(
+    state: &ServerState,
+    project: String,
+    pause: Duration,
+) -> Result<Result<Job, Duration>, HttpError> {
+    let mut db = state.db().await?;
+    let transaction = db.transaction().await?;
+    transaction.execute(LOCK, &[]).await?;
+    let sql = r#"
+        SELECT extract(epoch FROM clock_timestamp() - "createdAt")::float8,
+            status IN ('queued', 'running')
+        FROM public.index_job WHERE "projectId" = $1 AND "repositoryIds" = '{}'
+        ORDER BY "sequence" DESC LIMIT 1"#;
+    if let Some(last) = transaction.query_opt(sql, &[&project]).await? {
+        let age = Duration::try_from_secs_f64(last.get(0)).unwrap_or_default();
+        if last.get(1) || age < pause {
+            return Ok(Err(age));
+        }
+    }
+    let job = add(&transaction, &project, &[]).await?;
+    transaction.commit().await?;
+    state.ai.jobs.notify_one();
+    Ok(Ok(job))
+}
+
+/// What a change of local sources needs.
+pub enum Change {
+    /// This job, which waits.
+    Job(Job),
+    /// To look again when the job that runs is done: it may have read the files
+    /// before the change or after it.
+    Later,
+    /// Nothing: the index has it.
+    Indexed,
+}
+
+/// Adds a job for local repositories that have changed, unless another server has
+/// done so. `fingerprints` are those of the repositories now.
+pub async fn enqueue_change(
+    state: &ServerState,
+    project: String,
+    fingerprints: &BTreeMap<String, String>,
+) -> Result<Change, HttpError> {
+    let mut db = state.db().await?;
+    let transaction = db.transaction().await?;
+    transaction.execute(LOCK, &[]).await?;
+    let sql = r#"
+        SELECT 1 FROM public.index_job WHERE "projectId" = $1 AND status = 'running'
+            AND ("repositoryIds" = '{}' OR "repositoryIds" @> $2)"#;
+    let ids: Vec<&String> = fingerprints.keys().collect();
+    let running = transaction.query_opt(sql, &[&project, &ids]).await?;
+    if running.is_some() {
+        return Ok(Change::Later);
+    }
+    // A job writes this when it ends. So it is read after the look for one.
+    let summary = catalog::summary(&*transaction, &project).await?;
+    let revisions = summary.unwrap_or_default().revisions;
+    let is_indexed = |(id, now): (&String, &String)| {
+        let indexed = revisions.get(id);
+        indexed.is_some_and(|revision| revision.commit == *now)
+    };
+    if fingerprints.iter().all(is_indexed) {
+        return Ok(Change::Indexed);
+    }
+    let job = add(&transaction, &project, &[]).await?;
+    transaction.commit().await?;
+    state.ai.jobs.notify_one();
+    Ok(Change::Job(job))
+}
+
+/// The caller holds the [`LOCK`].
+async fn add(
+    transaction: &Transaction<'_>,
+    project: &str,
+    repositories: &[String],
+) -> Result<Job, HttpError> {
     let sql = concat!(
         "SELECT ",
         columns!(),
@@ -155,10 +241,10 @@ pub async fn enqueue(
             WHERE "projectId" = $1 AND "repositoryIds" = $2 AND status = 'queued'
             ORDER BY "sequence" LIMIT 1"#
     );
-    if let Some(row) = transaction
+    let same = transaction
         .query_opt(sql, &[&project, &repositories])
-        .await?
-    {
+        .await?;
+    if let Some(row) = same {
         return Ok(Job::read(&row));
     }
     let sql = "SELECT count(*) FROM public.index_job WHERE status = 'queued'";
@@ -179,14 +265,11 @@ pub async fn enqueue(
     let row = transaction
         .query_one(sql, &[&id, &project, &repositories])
         .await?;
-    let job = Job::read(&row);
     let sql = r#"DELETE FROM public.index_job WHERE "jobId" IN (
         SELECT "jobId" FROM public.index_job WHERE status IN ('completed', 'failed')
         ORDER BY "sequence" DESC OFFSET $1)"#;
     transaction.execute(sql, &[&MAX_FINISHED]).await?;
-    transaction.commit().await?;
-    state.ai.jobs.notify_one();
-    Ok(job)
+    Ok(Job::read(&row))
 }
 
 /// Runs jobs as long as the process lives.
@@ -378,8 +461,9 @@ async fn build(state: &ServerState, claim: &Claim) -> Result<(), HttpError> {
             "No readable repositories were found. Check aiAnalysisRepositories settings.",
         ));
     }
-    let old = catalog::load(state, project).await?.unwrap_or_default();
-    let summary = catalog::summary(state, project).await?.unwrap_or_default();
+    let old = catalog::stored(state, project).await?.unwrap_or_default();
+    let summary = catalog::summary(&**state.db().await?, project).await?;
+    let summary = summary.unwrap_or_default();
     let mut index = Catalog::default();
     let mut revisions = BTreeMap::new();
     let mut problems = Vec::new();
@@ -406,7 +490,10 @@ async fn build(state: &ServerState, claim: &Claim) -> Result<(), HttpError> {
             }
             Content::Unchanged if indexed => {
                 let files = old.files.iter().filter(|file| file.repository == *id);
-                index.files.extend(files.cloned());
+                let (kept, excluded): (Vec<_>, Vec<_>) =
+                    files.partition(|file| repository.takes(&file.path));
+                changed |= !excluded.is_empty();
+                index.files.extend(kept.into_iter().cloned());
                 revisions.extend(known.map(|known| (id.clone(), known.clone())));
             }
             Content::Unchanged => continue,
@@ -445,8 +532,12 @@ async fn build(state: &ServerState, claim: &Claim) -> Result<(), HttpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::{ai::testing::Directory, testing::TestServer};
+    use crate::server::{
+        ai::{auto_index, testing::Directory},
+        testing::TestServer,
+    };
     use serde_json::{Value, json};
+    use std::time::Instant;
 
     /// A server without a worker, with one local repository.
     async fn server(directory: &Directory) -> (TestServer, String) {
@@ -507,6 +598,130 @@ mod tests {
         assert!(!run_next(&second.state).await.unwrap());
     }
 
+    /// Moves the jobs into the past, as the database has its own clock.
+    async fn age(server: &TestServer, minutes: u64) {
+        let sql = format!(
+            r#"UPDATE public.index_job SET "createdAt" = "createdAt" - interval '{minutes} minutes'"#
+        );
+        execute(server, &sql).await;
+    }
+
+    async fn configure(server: &TestServer, config: Value) {
+        let sql = "INSERT INTO public.settings (key, value) VALUES ('autoIndexConfig', $1)
+                   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value";
+        let db = server.database.db().await;
+        db.execute(sql, &[&config.to_string()]).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL, see server/testing.rs"]
+    async fn servers_that_poll_start_one_job_together() {
+        let directory = Directory::new();
+        let (server, _) = server(&directory).await;
+        let roots = directory.path().to_str().unwrap();
+        let states = [
+            server.state.clone(),
+            server.another(&[("LOCAL_REPOSITORY_ROOTS", roots)]),
+            server.another(&[("LOCAL_REPOSITORY_ROOTS", roots)]),
+        ];
+        configure(
+            &server,
+            json!({"enabled": true, "mode": "poll", "pollIntervalMinutes": 10, "watchLocalSources": false}),
+        )
+        .await;
+        let start = Instant::now();
+        let tick = async |minutes: u64| {
+            let now = start + Duration::from_secs(minutes * 60);
+            for state in &states {
+                auto_index::tick(state, now).await.unwrap();
+            }
+            list(&server.state).await.unwrap().len()
+        };
+        assert_eq!(tick(0).await, 0);
+        // The first job is done before the other servers look, or it still runs.
+        for (turn, runs) in [(1, false), (2, true), (3, false)] {
+            let now = start + Duration::from_secs(turn * 600);
+            auto_index::tick(&states[0], now).await.unwrap();
+            let held = claim(&server.state).await.unwrap().expect("a new job");
+            if !runs {
+                build(&server.state, &held).await.unwrap();
+            }
+            assert_eq!(tick(turn * 10).await, turn as usize, "turn {turn}");
+            if runs {
+                build(&server.state, &held).await.unwrap();
+            }
+            age(&server, 10).await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL, see server/testing.rs"]
+    async fn servers_that_watch_start_one_job_and_lose_no_change() {
+        let directory = Directory::new();
+        let (server, _) = server(&directory).await;
+        let roots = directory.path().to_str().unwrap();
+        let states = [
+            server.state.clone(),
+            server.another(&[("LOCAL_REPOSITORY_ROOTS", roots)]),
+            server.another(&[("LOCAL_REPOSITORY_ROOTS", roots)]),
+        ];
+        configure(&server, json!({"enabled": true, "watchIntervalMinutes": 1})).await;
+        let start = Instant::now();
+        let minute = std::cell::Cell::new(0);
+        let tick = async || {
+            minute.set(minute.get() + 2);
+            let now = start + Duration::from_secs(minute.get() * 60);
+            for state in &states {
+                auto_index::tick(state, now).await.unwrap();
+            }
+            list(&server.state).await.unwrap().len()
+        };
+        assert_eq!(tick().await, 0);
+
+        // All servers see one change, and the job is done in between.
+        directory.write("src/b.ts", "export const b = 1;\n");
+        auto_index::tick(&states[0], start + Duration::from_secs(180))
+            .await
+            .unwrap();
+        assert!(run_next(&server.state).await.unwrap());
+        assert_eq!(tick().await, 1);
+        assert_eq!(tick().await, 1);
+
+        // They see one change while the job for it runs.
+        directory.write("src/c.ts", "export const c = 1;\n");
+        assert_eq!(tick().await, 2);
+        let held = claim(&server.state).await.unwrap().expect("a new job");
+        assert_eq!(tick().await, 2);
+        build(&server.state, &held).await.unwrap();
+        assert_eq!(tick().await, 2);
+
+        // Another change comes after the running job has read the files.
+        directory.write("src/d.ts", "export const d = 1;\n");
+        assert_eq!(tick().await, 3);
+        let held = claim(&server.state).await.unwrap().expect("a new job");
+        build(&server.state, &held).await.unwrap();
+        execute(
+            &server,
+            r#"UPDATE public.index_job SET status = 'running' WHERE "sequence" = 3"#,
+        )
+        .await;
+        directory.write("src/e.ts", "export const e = 1;\n");
+        assert_eq!(tick().await, 3);
+        execute(
+            &server,
+            r#"UPDATE public.index_job SET status = 'completed' WHERE "sequence" = 3"#,
+        )
+        .await;
+        assert_eq!(tick().await, 4);
+        assert!(run_next(&server.state).await.unwrap());
+        assert_eq!(tick().await, 4);
+        let index = catalog::load(&server.state, "default")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(index.paths().contains(&"src/e.ts"));
+    }
+
     #[tokio::test]
     #[ignore = "needs PostgreSQL, see server/testing.rs"]
     async fn a_job_runs_once_and_a_project_has_one_running_job() {
@@ -551,7 +766,7 @@ mod tests {
         let refused = catalog::publish(&server.state, &project, index, BTreeMap::new(), publishing);
         assert_eq!(refused.await.unwrap_err().code, "INDEX_JOB_TAKEN_OVER");
         assert!(
-            catalog::summary(&server.state, &project)
+            catalog::summary(&**server.database.db().await, &project)
                 .await
                 .unwrap()
                 .is_none()

@@ -3,6 +3,10 @@
 //! A stream belongs to the account that opened it. Every message is a request of
 //! its own, so sign-in and project access are checked for each, and again before
 //! an answer leaves the server.
+//!
+//! This is the transport HTTP+SSE of the protocol version 2024-11-05, the one that
+//! Bun has. A client opens the stream and posts to the address that the stream
+//! names, without a change. So this address carries the project of the stream.
 
 use crate::server::{
     ai::{
@@ -27,7 +31,7 @@ use crate::server::{
 use axum::{
     body::Bytes,
     extract::{FromRequest, Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
@@ -37,6 +41,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Semaphore, oneshot};
+use url::form_urlencoded;
 use uuid::Uuid;
 
 const STREAM: &str = "/api/v1/mcp/sse";
@@ -194,13 +199,26 @@ fn token_of(headers: &HeaderMap) -> Result<String, HttpError> {
 async fn open_stream(
     State(state): State<ServerState>,
     user: CurrentUser,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, HttpError> {
     permit(&user)?;
     let token = token_of(&headers)?;
+    let query = validation::query(&uri);
+    let requested = query["projectId"].as_str().unwrap_or_default().trim();
+    // Without a project here, the client may still name one with each message.
+    let project = if requested.is_empty() {
+        None
+    } else {
+        Some(check_project(&state, &user, requested).await?)
+    };
     let (events, response) = event_stream();
     let (id, mut removed) = state.mcp.open(user.id, token.clone(), events.clone())?;
-    let endpoint = format!("{MESSAGES}?sessionId={id}");
+    let mut endpoint = format!("{MESSAGES}?sessionId={id}");
+    if let Some(project) = project {
+        let encoded: String = form_urlencoded::byte_serialize(project.as_bytes()).collect();
+        endpoint.push_str(&format!("&projectId={encoded}"));
+    }
     events.try_send(event(Some("endpoint"), &endpoint));
     let owner = user.id;
     tokio::spawn(async move {
@@ -550,7 +568,7 @@ async fn list_indexed_files(
         .acquire()
         .await
         .map_err(HttpError::internal)?;
-    let catalog = catalog::load(state, project_id).await?;
+    let catalog = catalog::present(state, project_id).await?;
     let Some(catalog) = catalog.filter(|catalog| !catalog.files.is_empty()) else {
         return Ok("No index catalog found. Run POST /api/v1/ai/index-jobs first.".into());
     };
@@ -624,19 +642,23 @@ mod tests {
             })
             .collect();
         let catalog = json!({
-            "generatedAt": "2026-01-02T03:04:05.000Z", "repositoryIds": [], "chunks": chunks
-        })
-        .to_string();
-        server
-            .database
-            .db()
-            .await
-            .execute(
-                "INSERT INTO public.settings (key, value) VALUES ($1, $2)",
-                &[&key, &catalog],
-            )
-            .await
-            .unwrap();
+            "generatedAt": "2026-01-02T03:04:05.000Z", "repositoryIds": ["app"], "chunks": chunks
+        });
+        // An index counts only with its repository.
+        let repositories = json!([{"id": "app", "url": "https://git.example.test/app"}]);
+        let setting = key.replace("aiAnalysisIndexCatalogFull", "aiAnalysisRepositories");
+        for (key, value) in [(key, catalog), (&setting, repositories)] {
+            server
+                .database
+                .db()
+                .await
+                .execute(
+                    "INSERT INTO public.settings (key, value) VALUES ($1, $2)",
+                    &[&key, &value.to_string()],
+                )
+                .await
+                .unwrap();
+        }
     }
 
     /// A project with its own catalog, and a user who may view it.
@@ -729,17 +751,21 @@ mod tests {
                 "chunkIndex": 0, "tokens": tokenize("renew_session")
             }]
         });
+        let built_in = json!([{"id": "test-suite", "localPath": "test", "sourceType": "local"}]);
         let key = format!("aiAnalysisIndexCatalogFull:{project}");
-        server
-            .database
-            .db()
-            .await
-            .execute(
-                "UPDATE public.settings SET value = $2 WHERE key = $1",
-                &[&key, &index.to_string()],
-            )
-            .await
-            .unwrap();
+        let setting = format!("aiAnalysisRepositories:{project}");
+        for (key, value) in [(&key, index), (&setting, built_in)] {
+            server
+                .database
+                .db()
+                .await
+                .execute(
+                    "UPDATE public.settings SET value = $2 WHERE key = $1",
+                    &[key, &value.to_string()],
+                )
+                .await
+                .unwrap();
+        }
         let path = format!("{MESSAGES}?projectId={project}");
         let search = tool("search_code", json!({"query": "session"}));
         let own = format!("/api/v1/projects/{project}");
@@ -755,11 +781,15 @@ mod tests {
         // The system project may mean the platform itself, whichever project
         // the web interface opens first.
         let copy = "INSERT INTO public.settings (key, value)
-                    SELECT 'aiAnalysisIndexCatalogFull', value FROM public.settings WHERE key = $1";
+                    SELECT split_part(key, ':', 1), value FROM public.settings
+                    WHERE key = ANY($1)";
         let db = server.database.db().await;
-        db.execute(copy, &[&key]).await.unwrap();
+        db.execute(copy, &[&vec![&key, &setting]]).await.unwrap();
+        let index = catalog::load(&server.state, "default").await.unwrap();
+        assert_eq!(index.unwrap().paths(), ["test/platform.spec.ts"]);
+        // This server does not have its sources, so nobody knows what is there.
         let found = text(&server, &admin, MESSAGES, search).await;
-        assert!(found.starts_with("[1] test/platform.spec.ts"), "{found}");
+        assert!(found.starts_with("No results found."), "{found}");
     }
 
     #[tokio::test]
@@ -799,6 +829,45 @@ mod tests {
         let event = next_event(&mut events).await.unwrap();
         assert!(event.starts_with("event: message\ndata: "), "{event}");
         assert!(event.contains(r#""id":"mine""#), "{event}");
+    }
+
+    /// A client of the protocol posts to the address that the stream names and adds
+    /// nothing to it.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL, see server/testing.rs"]
+    async fn the_stream_names_the_address_of_its_project() {
+        let server = TestServer::start().await;
+        let admin = server.admin().await;
+        let (project, user_id, user) = project_with_member(&server, &admin).await;
+        let files = [("src/system.rs", "fn renew_session() {}")];
+        store_catalog(&server, "aiAnalysisIndexCatalogFull", &files).await;
+        let list = tool("list_indexed_files", json!({}));
+        for token in [&user, &admin] {
+            for stream in [STREAM, OLD_STREAM] {
+                let stream = format!("{stream}?projectId={project}");
+                let response = server.send("GET", &stream, token, Value::Null).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let mut body = response.into_body();
+                let endpoint = next_event(&mut body).await.unwrap();
+                let path = endpoint.trim_end().rsplit_once("data: ").unwrap().1;
+                let (status, _) = server.call("POST", path, token, list.clone()).await;
+                assert_eq!(status, StatusCode::OK, "{path}");
+                let answer = next_event(&mut body).await.unwrap();
+                assert!(answer.contains("src/own.rs"), "{answer}");
+                assert!(!answer.contains("src/system.rs"), "{answer}");
+            }
+        }
+
+        // Without an access there is no stream that could not be used.
+        let refusal = async |stream: &str, token: &str| {
+            let stream = format!("{STREAM}?projectId={stream}");
+            server.refusal("GET", &stream, token, Value::Null).await
+        };
+        assert_eq!(refusal("missing", &user).await, "404 PROJECT_NOT_FOUND");
+        assert_eq!(refusal("default", &user).await, "403 PROJECT_FORBIDDEN");
+        let member = format!("/api/v1/projects/{project}/members/{user_id}");
+        server.data("DELETE", &member, &admin, Value::Null).await;
+        assert_eq!(refusal(&project, &user).await, "403 PROJECT_FORBIDDEN");
     }
 
     #[tokio::test]

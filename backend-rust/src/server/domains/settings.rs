@@ -1,7 +1,15 @@
-use super::ai_webhooks::SECRETS as WEBHOOK_SECRETS;
+//! Settings of the installation and of its projects.
+//!
+//! A setting works on after the API key that has written it is deleted: it names a
+//! command for the runner, a server that gets data, or a secret. So only a signed-in
+//! user changes one, and a key reads only those without secrets.
+
 use crate::{
     server::{
-        ai::secrets::{self, Sealer},
+        ai::{
+            auto_index,
+            secrets::{self, Sealer},
+        },
         auth::{
             AdminUser, CurrentUser, SessionOnly, admin_required, confirm_admin,
             project::{self, ProjectRole},
@@ -33,6 +41,20 @@ const OLD_LOGO: &str = "/settings/logo";
 /// source code or service data. Add a key only if its whole value is safe for
 /// each member of the project.
 const MEMBER_PROJECT_SETTINGS: &[&str] = &["coverageEvidenceConfig"];
+
+/// The other settings that an API key of an administrator may read. Those that
+/// [`secrets::covers`] names are shown without their secrets, so it may read them
+/// too. Add a name only if no value of it can be a secret.
+const WITHOUT_SECRETS: &[&str] = &[
+    auto_index::CONFIG,
+    BRANDING_LOGO_KEY,
+    "aiAnalysisIndexCatalog",
+    "aiKbGenerationPrompt",
+    "aiKbGenerationTuning",
+    "lastIndexedCommits",
+    "testCoverageInventory",
+    "testCoverageRecommendations",
+];
 
 pub fn routes() -> Routes {
     Routes::default()
@@ -163,12 +185,17 @@ fn invalid(message: &'static str) -> HttpError {
 
 async fn read(
     user: CurrentUser,
+    session: Result<SessionOnly, HttpError>,
     params: RawPathParams,
     uri: Uri,
     State(state): State<ServerState>,
 ) -> Result<Reply, HttpError> {
     let key = key(&params);
     let stored = accessible_key(&state, &user, key, &uri, ProjectRole::Viewer).await?;
+    let open = [MEMBER_PROJECT_SETTINGS, WITHOUT_SECRETS];
+    if !secrets::covers(name(key)) && !open.iter().any(|names| names.contains(&name(key))) {
+        session?;
+    }
     let row = state
         .db()
         .await?
@@ -197,10 +224,7 @@ async fn write(
     let key = key(&params);
     let uri = request.uri().clone();
     let stored = accessible_key(&state, &user, key, &uri, ProjectRole::Maintainer).await?;
-    if name(key) == WEBHOOK_SECRETS {
-        // A chosen secret opens the webhooks after the API key is gone.
-        session?;
-    }
+    session?;
     let JsonBody(body) = JsonBody::from_request(request, &state).await?;
     let value = body
         .get("value")
@@ -241,6 +265,7 @@ async fn seal(
 
 async fn delete(
     user: CurrentUser,
+    session: Result<SessionOnly, HttpError>,
     params: RawPathParams,
     uri: Uri,
     State(state): State<ServerState>,
@@ -251,6 +276,7 @@ async fn delete(
         return Err(admin_required());
     }
     refuse_catalog_change(key)?;
+    session?;
     let stored = stored_key(key, project_id(&uri).as_deref())?;
     let mut db = state.db().await?;
     let transaction = db.transaction().await?;
@@ -275,6 +301,7 @@ async fn read_logo(_: CurrentUser, State(state): State<ServerState>) -> Result<R
 
 async fn write_logo(
     AdminUser(admin): AdminUser,
+    _: SessionOnly,
     State(state): State<ServerState>,
     JsonBody(body): JsonBody,
 ) -> Result<Reply, HttpError> {
@@ -504,6 +531,106 @@ mod tests {
                 .get(0);
             assert_eq!(value, stored, "{key}");
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL, see server/testing.rs"]
+    async fn an_api_key_changes_no_setting_and_reads_no_secret() {
+        const SECRET: &str = "synthetic-secret";
+        let ai = AiServer::start(&[], &[]).await;
+        let project = ai.project("Shop").await;
+        let user = ai.member("user@example.test", &project, "maintainer").await;
+        let key = async |token: &str| {
+            let keys = "/api/v1/me/api-keys";
+            let key = ai.server.data("POST", keys, token, json!({"name": "ci"}));
+            key.await["key"].as_str().unwrap().to_owned()
+        };
+        let (of_admin, of_user) = (key(&ai.admin).await, key(&user).await);
+        let profile = json!({
+            "id": "p", "name": "P", "commandTemplate": "npx playwright test",
+            "ciTriggerUrl": format!("https://ci.example.test/{SECRET}"),
+            "ciHeaders": {"authorization": SECRET},
+        });
+        let connection = json!({
+            "provider": "custom", "model": "m", "apiKey": SECRET,
+            "endpointUrl": "https://m.example.test",
+        });
+        let settings = [
+            (
+                "webhookSecrets".to_owned(),
+                json!({"github": SECRET}),
+                false,
+            ),
+            (
+                format!("testRerunProfiles?projectId={project}"),
+                json!({"profiles": [profile]}),
+                false,
+            ),
+            (
+                format!("notification%3Arules?projectId={project}"),
+                json!({"destinations": [{"id": "a", "url": format!("https://h.example.test/{SECRET}")}]}),
+                false,
+            ),
+            ("somethingNew".to_owned(), json!({"token": SECRET}), false),
+            ("aiLlmConnection".to_owned(), connection, true),
+            (
+                "aiConnectors".to_owned(),
+                json!([{"type": "sentry", "authToken": SECRET}]),
+                true,
+            ),
+            (
+                "autoIndexConfig".to_owned(),
+                json!({"enabled": false}),
+                true,
+            ),
+            (
+                format!("coverageEvidenceConfig?projectId={project}"),
+                json!({"includeIndexedTestSources": true}),
+                true,
+            ),
+        ];
+        for (setting, value, readable) in settings {
+            let body = json!({"value": value});
+            let path = format!("/api/v1/settings/{setting}");
+            ai.server.data("PUT", &path, &ai.admin, body.clone()).await;
+            for path in [path, format!("/settings/{setting}")] {
+                for method in ["POST", "PUT", "DELETE"] {
+                    if method == "PUT" && path.starts_with("/settings/") {
+                        continue;
+                    }
+                    let refused = ai.server.refusal(method, &path, &of_admin, body.clone());
+                    assert_eq!(
+                        refused.await,
+                        "403 API_KEY_NEEDS_SESSION",
+                        "{method} {path}"
+                    );
+                }
+                let (status, reply) = ai.server.call("GET", &path, &of_admin, Value::Null).await;
+                assert_eq!(status.is_success(), readable, "{path}: {reply}");
+                assert!(!reply.to_string().contains(SECRET), "{path}: {reply}");
+                if !readable {
+                    assert_eq!(reply["error"]["code"], "API_KEY_NEEDS_SESSION", "{path}");
+                }
+            }
+        }
+        let secrets = ai.get("/api/v1/settings/webhookSecrets").await;
+        assert_eq!(secrets["value"]["github"], SECRET);
+
+        // The key of a maintainer has no more rights than that of an administrator.
+        let setting = format!("/api/v1/settings/coverageEvidenceConfig?projectId={project}");
+        let body = json!({"value": {"includeIndexedTestSources": false}});
+        let refused = ai.server.refusal("PUT", &setting, &of_user, body.clone());
+        assert_eq!(refused.await, "403 API_KEY_NEEDS_SESSION");
+        let shown = ai.server.data("GET", &setting, &of_user, Value::Null).await;
+        assert_eq!(shown["value"]["includeIndexedTestSources"], true);
+        ai.server.data("PUT", &setting, &user, body).await;
+        let refused = ai.server.refusal(
+            "GET",
+            "/api/v1/settings/webhookSecrets",
+            &of_user,
+            Value::Null,
+        );
+        assert_eq!(refused.await, "403 ADMIN_REQUIRED");
     }
 
     #[tokio::test]

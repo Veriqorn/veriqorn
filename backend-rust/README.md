@@ -123,9 +123,11 @@ function and call it from both. Do not copy it.
    `AdminUser`, `ProjectViewer` or `ProjectMaintainer`. The last two need a
    `{projectId}` in the path. When the project comes from a query, a body or a
    row, call `auth::project::grant` before anything else. These accept an API
-   key too. A write that gives lasting access, such as an account, a password, a
-   role, a key or a secret, also takes `SessionOnly`: a key that has leaked must
-   not make another way in that stays when the key is deleted.
+   key too. What goes on after the key is deleted, such as an account, a password,
+   a role, a key, a setting or an address that gets data, also takes
+   `SessionOnly`, and so does a route that shows a secret: a key that has leaked
+   must leave nothing behind. A new changing route goes into one of the two lists
+   in the tests of `route_list.rs`, `NEEDS_SESSION` or `TAKES_API_KEY`.
 4. A role can be withdrawn while the handler reads the body or hashes a
    password. So a write checks it again in its transaction: call
    `auth::project::confirm` or `auth::confirm_admin` before the first change.
@@ -146,7 +148,7 @@ paths, field names, status codes and error codes.
 | Status and code | Routes | Meaning |
 | --- | --- | --- |
 | `414 URI_TOO_LONG` | All | The path with its query is longer than 8 KiB |
-| `403 API_KEY_NEEDS_SESSION` | [Those that give lasting access](#what-an-api-key-cannot-do) | The request came with an API key. Only a signed-in user may do this |
+| `403 API_KEY_NEEDS_SESSION` | [Those with a lasting effect or a secret](#what-an-api-key-cannot-do) | The request came with an API key. Only a signed-in user may do this |
 | `409 LAST_ADMIN` | `PUT` and `DELETE /api/v1/users/{id}` | The change would leave the installation without an administrator. Give the role to another account first |
 | `409 USER_EMAIL_TAKEN` | `POST /api/v1/users`, `PUT /api/v1/users/{id}` | Another account has this email address |
 | `403 ORIGIN_FORBIDDEN` | `/ws` | A page of another site tried to open a live connection |
@@ -176,9 +178,18 @@ An API key has the rights of its user, with these exceptions. They answer with
 - change the own profile or password, or create an API key;
 - give a user a role in a project;
 - add an object storage or make another one active;
-- make a new webhook secret, or write the setting `webhookSecrets`.
+- change or delete a setting of the installation or of a project, also the logo.
+  A setting can name a command for the runner or a server that gets data;
+- change the notification rules of a project;
+- change the automatic indexing, or make a new webhook secret;
+- start an update of the platform;
+- read a setting that can hold a secret in plain text, such as `webhookSecrets` and
+  `testRerunProfiles`. `WITHOUT_SECRETS` in `domains/settings.rs` has the others.
 
-Reading all of this with a key still works, and so does taking a role away.
+The notification rules and the settings with credentials, such as
+`aiLlmConnection`, are shown to a key without their secrets. The work of CI needs
+no session: imports, runs, results, reruns, index jobs and all other reading. A
+key can also take a role away.
 
 ## Traces and the trace viewer
 
@@ -193,11 +204,21 @@ new address. The old one leads to it, and gives the browser a worker that remove
 itself.
 
 The viewer rebuilds pages from a trace in the origin of the server, and anyone
-who can upload results can write a trace. So the server changes the service
-worker of the viewer to keep a trace from running script; `trace_viewer.rs`
-lists the changes. To update the viewer, copy `lib/vite/traceViewer` of a newer
-`playwright-core`, adapt the changes until the tests pass, update
-`trace_viewer/LICENSES.txt`, and open a trace in a browser.
+who can upload results can write a trace. The service worker of the viewer keeps
+most of a trace from running script, and the server changes it when it serves it
+to close the rest; `trace_viewer.rs` lists what protects what. It also changes the
+pages so that a browser with the worker of an earlier version takes the new one
+before it shows a trace.
+
+The viewer is that of `playwright-core` 1.66.1. To update it, copy
+`lib/vite/traceViewer` of a newer `playwright-core` byte for byte, and then:
+
+- read the new service worker and pages for new ways to run content of a trace.
+  Tests that pass do not show that there are none;
+- adapt the changes until the tests pass, and update
+  `trace_viewer/LICENSES.txt`;
+- in Chromium, Firefox and WebKit, open traces of the old and the new version,
+  and traces made to run script.
 
 A frame around the viewer needs `allow-same-origin` and `allow-scripts` in its
 `sandbox`, or the viewer cannot start its service worker.
@@ -209,6 +230,12 @@ Both use the connection in the `aiLlmConnection` setting. Its host must be in
 `OUTBOUND_PRIVATE_ALLOWED_ORIGINS`. The MCP tools use the
 [source search](#source-search) of the project that the request names, two
 searches at a time. `list_indexed_files` shows the files of its index.
+
+An MCP client connects to `/api/v1/mcp/sse?projectId=<id>` with a session or an API
+key as bearer token. The transport is HTTP with SSE. There is no Streamable HTTP,
+as in Bun. The stream tells the client the address for its messages, which names
+the project too. Without `projectId` it is the system project, and only for those
+who may see that.
 
 A conversation takes 1000 messages with 4 MiB of text, and one message 100 000
 characters. After that a question is refused with `409 CONVERSATION_FULL` and the
@@ -232,14 +259,45 @@ retrieval routes. It takes over what the repository search of the Bun extension
   chunks of the index by their words;
 - only files of the project's own index are searched. Those of a local
   repository are read as they are now, so a change counts before the next index
-  job. A file is left out of this when it is gone, excluded by the settings,
-  behind a link, outside of `LOCAL_REPOSITORY_ROOTS`, binary or of 1 MB and
-  more. New files count after an index job. A remote repository is searched as
-  it was indexed;
+  job. A file is left out of this when it is gone, ignored, excluded by the
+  settings, behind a link, outside of `LOCAL_REPOSITORY_ROOTS`, binary or of 1 MB
+  and more. New files count after an index job. A remote repository is searched
+  as it was indexed;
+- the settings count at once. A repository that they do not name any more, or that
+  has another address now, is not searched, and neither are the paths that they
+  exclude;
 - a search gives at most 50 places, reads local files for at most 2 seconds,
-  and four searches run at a time.
+  and four searches run at a time. After the 2 seconds the indexed text counts,
+  but a file that is found is always looked at again.
 
-`VERIQORN_AI_SEARCH_ENGINE=legacy` only ranks the chunks of the index.
+`VERIQORN_AI_SEARCH_ENGINE=legacy` only ranks the chunks of the index. It leaves
+out the same files.
+
+A local repository whose directory a server cannot read gives nothing there. Its
+index stays. So mount the directories of `LOCAL_REPOSITORY_ROOTS` on every server
+that shares the database.
+
+### Files that are never indexed
+
+`ai/ignored.rs` leaves out, whatever the settings say:
+
+- what `.gitignore` names in a local repository. The files in its directories and
+  in those above it up to the root of the Git repository count, and
+  `.git/info/exclude`. Without a `.git` directory it is up to the directory in
+  `LOCAL_REPOSITORY_ROOTS`. Unlike in Git the rules also count for a file that was
+  committed all the same. The global rules of a user do not count. When a
+  `.gitignore` cannot be read or is larger than 1 MiB, the repository is not
+  indexed;
+- files that hold secrets by their name, also in a remote repository: `.env` and
+  `.env.*`, also `.env.example`; keys and stores such as `*.pem`, `*.key`, `*.p12`
+  and `*.jks`; `*.tfvars` and `*.tfstate`; files with values such as JSON, YAML,
+  `.properties` and `.txt` that have `secret` or `credentials` as a word in their
+  name or are in a directory `secrets`; and everything in `.ssh`, `.aws`, `.kube`,
+  `.docker`, `.auth` and the like. Code such as `secrets.ts` is indexed.
+
+This does not look into the files. A password in `config/local.yml` is indexed when
+`.gitignore` does not name the file: exclude it in the settings. An index from
+before gives none of these files any more, and the next index job removes them.
 
 ## Index jobs
 
@@ -250,6 +308,13 @@ nobody has renewed for a minute is taken again, at most three times, and only th
 worker that holds it may replace the index. 100 jobs may wait, and the last 100
 finished ones are kept. The jobs that Bun or its sidecar held are not taken over:
 start them again.
+
+Automatic indexing runs in every server. They look at the jobs in the database
+first, so several servers start one job at each interval of the poller, and one
+for a change of a local directory. A change during a job may be missing in its
+index. So the server looks again when the job has ended, and starts another one if
+the index does not have the change. A webhook and a request during a job always
+add one that runs after it.
 
 The status of automatic indexing, such as the time of the next poll, is that of
 the process that answers.
@@ -275,9 +340,15 @@ What a text can do is limited:
   wildcards. Write the placeholder with or without the quotes:
   `message:{query}`, `{app="shop"} |= "{query}"`;
 - a connector with a placeholder where a text would be more than a phrase is not
-  asked, and the analysis has a warning. These places are single quotes,
-  backticks, regular expressions (`|~`, `=~`, `/…/`), JSON, and `_a` and `_g` in
-  an address of Kibana.
+  asked, and the analysis has a warning. These places are
+  - single quotes, backticks, comments and JSON, and `_a` and `_g` in an address of
+    Kibana;
+  - regular expressions: after `|~`, `!~`, `=~` and `~`, also behind another text as
+    in `|~ "error" or "{query}"`, between slashes, and a parameter of an address
+    with `regex` or `regexp` in its name;
+  - other patterns: after `like`, `match`, `grok`, `pattern` and `regexp`, and in the
+    stages `line_format`, `label_format`, `json` and `logfmt` of a pipeline;
+  - the arguments of a function, because it may take a pattern.
 
 For a platform administrator the texts come from the request, for everyone else
 from the stored result. The texts of their requests count for the model and the
@@ -347,11 +418,20 @@ to version 1.1.31 puts the arguments of a script into a new command line without
 quotes, and a shell runs what is in the name. The server does not know which
 version the runner has. Use `bunx playwright test` instead.
 
-In a pattern for Playwright, quotes, backticks and `$` are written as `\x22` and
-the like, and a leading `-` as `[-]`. npm 7 and 8 let a second shell read the
-arguments of `npx` and of a script, and it would run what is in backticks. The
-names of JUnit and TestNG have no such codes, so one with a backtick or `$` goes
-only to `mvn`, `gradle` and `pytest`.
+**The server cannot see what a script does.** It knows `npm run e2e --`, but not that
+`e2e` is `bun run test:e2e` in `package.json`. With Bun up to version 1.1.31 the name
+is then read by a shell without quotes. A name with a space becomes several words
+there, so other tests may run or none, and a word such as `--headed` is an option.
+Let the script start the test runner itself (`"e2e": "playwright test"`), or use a
+newer Bun on the runner.
+
+In a pattern for Playwright, quotes, backticks, `$`, `;`, `&`, `|`, `<`, `>` and
+control characters are written as `\x22` and the like, and a leading `-` as `[-]`.
+Several tests are joined as `(?:a|b)`. npm 7 and 8 let a second shell read the
+arguments of `npx` and of a script, and so does an old Bun behind a script. It would
+run what is in backticks or after a `;`. The names of JUnit and TestNG have no such
+codes. So one with a backtick, `$`, `;`, `&`, `|`, `<`, `>` or a new line goes only
+to `mvn`, `gradle` and `pytest`.
 
 The quoting is that of a POSIX shell (`sh`, `bash`). It does not protect a
 runner that gives `command` to `cmd.exe` or PowerShell.
@@ -426,7 +506,9 @@ The server does not start when `MINIO_ENDPOINT` is not a plain host name or when
   it in pieces. A failure is an `LlmError` whose text every user may see. Do not
   write another client.
 - `ai::search::search(&state, project, query)` returns the best places in the
-  source index of a project. `ai::catalog::load` returns whole files.
+  source index of a project. `ai::catalog::load` returns whole files, without those
+  that the settings do not select any more. Show or count files only with
+  `ai::catalog::present`, which also looks whether a local file is still there.
 - An index and its repositories belong to one project by its id. What Bun stored
   without a project belongs to the system project, whose id is `default`. The
   mark `isDefault` of a project gives it none of that: it only tells which
@@ -526,6 +608,21 @@ it again in the same way, which gives it its status back. Other imports into it
 work, and have a warning about this. `POST …/runs/{runId}/complete` says that the
 run is good as it is. If the client repeats the import before the two minutes are
 over, the run does not become `failed` at all.
+
+`imports/identity.rs` tells whether an import repeats the interrupted one:
+
+- the number of results of a test does not count, because a flaky test is tried
+  again more or less often;
+- a parameter does not count when it is new each time: the report marks it as
+  `excluded`, its value looks like a time, a UUID, a long hexadecimal number or the
+  port of a local server, or its name says so, such as `seed`, `port` or `runId`;
+- all other parameters count. The tests of another browser are other tests;
+- a replacement may have more tests than the interrupted one, but none may be
+  missing. An addition must have exactly the same tests.
+
+If a parameter with another kind of name changes each time, the run stays `failed`.
+Mark it as `excluded` in the report, or call `…/complete` when the results are
+there.
 
 A test is the same when the name is the same and no label like `suite` or
 `package` differs. When some of its old results have the same parameters as the

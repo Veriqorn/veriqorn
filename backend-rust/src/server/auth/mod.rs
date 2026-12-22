@@ -5,7 +5,8 @@
 //! * [`CurrentUser`]: any signed-in account or API key;
 //! * [`AdminUser`]: a platform administrator;
 //! * [`SessionOnly`], after one of the others: a signed-in account, but no API
-//!   key. Every route that gives someone lasting access needs it;
+//!   key. Every route whose effect outlives the key or that shows a secret needs
+//!   it;
 //! * [`ProjectViewer`], [`ProjectMaintainer`]: at least that role in the project
 //!   named by the `{projectId}` path parameter. Platform administrators pass
 //!   every project check. An archived project is refused.

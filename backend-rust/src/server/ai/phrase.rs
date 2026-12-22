@@ -99,9 +99,169 @@ fn escaped(kind: &str, text: &str) -> String {
     escaped
 }
 
+/// A part of a template that is no space and no comment.
+#[derive(Clone, Copy, PartialEq)]
+enum Token<'a> {
+    /// A text in quotes, or a placeholder.
+    Text,
+    Word(&'a str),
+    Sign(&'a str),
+}
+
+use Token::{Sign, Text, Word};
+
+impl Token<'_> {
+    fn is_word_of(&self, words: &[&str]) -> bool {
+        matches!(self, Word(word) if words.iter().any(|known| word.eq_ignore_ascii_case(known)))
+    }
+}
+
+/// Words that join conditions, or that stand in front of a list of values. Any
+/// other word in front of a bracket is a function.
+const JOINS: &[&str] = &["and", "or", "not", "in", "where"];
+/// Operators of LogQL, ES|QL and SQL that take a pattern.
+const PATTERN_WORDS: &[&str] = &[
+    "dissect",
+    "glob",
+    "grok",
+    "ilike",
+    "like",
+    "line_format",
+    "match",
+    "matches",
+    "pattern",
+    "regex",
+    "regexp",
+    "rlike",
+    "similar",
+];
+/// Stages of a pipeline in which every text is a pattern or an expression.
+const PATTERN_STAGES: &[&str] = &[
+    "dissect",
+    "grok",
+    "json",
+    "label_format",
+    "line_format",
+    "logfmt",
+    "pattern",
+    "regexp",
+];
+
+/// Whether a text after these tokens is a regular expression or another kind of
+/// pattern. The operator can be far in front of it: `|~ "error" or "{query}"`. A
+/// function can take anything, so its arguments count as patterns too.
+fn takes_pattern(mut before: &[Token]) -> bool {
+    // An operator takes all the texts that are joined.
+    while let [rest @ .., Text]
+    | [
+        rest @ ..,
+        Text,
+        Word("and" | "or" | "AND" | "OR") | Sign("||" | "&&" | "+"),
+    ] = before
+    {
+        before = rest;
+    }
+    if stage(before).is_some_and(|word| word.is_word_of(PATTERN_STAGES)) {
+        return true;
+    }
+    let Some(last) = before.last() else {
+        return false;
+    };
+    if last.is_word_of(JOINS) || matches!(last, Sign("(" | "," | "||" | "&&")) {
+        let Some(open) = opening(before).filter(|open| before[*open] == Sign("(")) else {
+            return false;
+        };
+        let function =
+            matches!(before[..open].last(), Some(word @ Word(_)) if !word.is_word_of(JOINS));
+        return function || takes_pattern(&before[..open]);
+    }
+    let is_operator = |token: &&Token| matches!(token, Sign(sign) if !matches!(*sign, "(" | ")" | "[" | "]" | "{" | "}" | ","));
+    let operator: Vec<_> = before.iter().rev().take_while(is_operator).collect();
+    match operator.as_slice() {
+        [] => {
+            let mut words = before.iter().rev().take(2);
+            words.any(|word| word.is_word_of(PATTERN_WORDS))
+        }
+        [Sign(">"), Sign("|" | "!"), ..] => true,
+        signs => signs.contains(&&Sign("~")),
+    }
+}
+
+/// The position of the bracket that is open after these tokens.
+fn opening(tokens: &[Token]) -> Option<usize> {
+    let mut closed = 0;
+    tokens.iter().rposition(|token| match token {
+        Sign(")" | "]" | "}") => {
+            closed += 1;
+            false
+        }
+        Sign("(" | "[" | "{") if closed > 0 => {
+            closed -= 1;
+            false
+        }
+        Sign("(" | "[" | "{") => true,
+        _ => false,
+    })
+}
+
+/// What the current stage of a pipeline starts with. A line filter such as `!=`
+/// needs no `|` in front of it.
+fn stage<'a>(tokens: &'a [Token<'a>]) -> Option<&'a Token<'a>> {
+    let mut closed = 0;
+    let start = tokens.iter().rposition(|token| {
+        match token {
+            Sign(")" | "]" | "}") => closed += 1,
+            Sign("(" | "[" | "{") if closed > 0 => closed -= 1,
+            Sign("|" | "!") => return closed == 0,
+            _ => {}
+        }
+        false
+    })?;
+    tokens.get(start + 1)
+}
+
+/// Whether a comment starts here. For another reader of the template the quotes in
+/// it would not count.
+fn is_comment(kind: &str, first: Option<Token>, rest: &str) -> bool {
+    let is_esql = || {
+        first.is_some_and(|word| word.is_word_of(&["from", "row", "show", "ts"]))
+            && (rest.starts_with("//") || rest.starts_with("/*"))
+    };
+    match kind {
+        "grafana" => {
+            let flags = ["--strict", "--keep-empty"];
+            ["#", "//", "/*"]
+                .iter()
+                .any(|start| rest.starts_with(start))
+                || rest.starts_with("--") && !flags.iter().any(|flag| rest.starts_with(flag))
+        }
+        "kibana" => is_esql(),
+        _ => false,
+    }
+}
+
+/// Whether a `/` after these tokens starts a regular expression. Lucene reads every
+/// word between slashes as one. For Grafana it can be a division too.
+fn starts_expression(kind: &str, tokens: &[Token]) -> bool {
+    match (kind, tokens.last()) {
+        ("kibana", _) | ("grafana", None) => true,
+        ("grafana", Some(word @ Word(_))) => {
+            word.is_word_of(&["and", "by", "from", "or", "select", "where"])
+        }
+        ("grafana", Some(Sign(sign))) => !matches!(*sign, ")" | "]" | "}"),
+        _ => false,
+    }
+}
+
+/// The length of the word at the start of a text, or 0.
+fn word_length(text: &str) -> usize {
+    let is_part = |c: char| c.is_alphanumeric() || "_.@$".contains(c);
+    text.find(|c| !is_part(c)).unwrap_or(text.len())
+}
+
 /// Replaces the placeholders in a query. It is an error when a connector would read
 /// a text there as something else than a phrase: in single quotes, backticks, a
-/// regular expression, or in a query inside JSON.
+/// regular expression or another pattern, or in a query inside JSON.
 pub fn fill(kind: &str, template: &str, subject: &Subject) -> Result<String, &'static str> {
     let is_json = || {
         let start = template.trim_start();
@@ -109,12 +269,14 @@ pub fn fill(kind: &str, template: &str, subject: &Subject) -> Result<String, &'s
         start.starts_with('[') || object.is_some_and(|object| object.starts_with('"'))
     };
     let mut filled = String::new();
-    // The quote that is open, and what is in front of it.
+    // What is in front of the current place. While a quote is open, what is in
+    // front of that.
+    let mut tokens = Vec::new();
     let mut open: Option<char> = None;
-    let mut before = ' ';
     let mut nested = false;
-    // Lucene reads a word between slashes as a regular expression.
     let mut slashed = false;
+    // Readers of the template can differ about where the quotes are.
+    let mut unclear = false;
     let mut has_text = false;
     let mut rest = template;
     while let Some(character) = rest.chars().next() {
@@ -122,14 +284,23 @@ pub fn fill(kind: &str, template: &str, subject: &Subject) -> Result<String, &'s
             .into_iter()
             .find(|name| rest.starts_with(name));
         if let Some(placeholder) = placeholder {
+            let is_pattern = if kind == "sentry" {
+                tokens.last() == Some(&Sign("~"))
+            } else {
+                takes_pattern(&tokens)
+            };
+            if is_json() || nested || slashed || unclear || is_pattern {
+                return Err(NO_PHRASE);
+            }
             let text = escaped(kind, subject.of(placeholder));
             match open {
-                _ if is_json() || nested || slashed || before == '~' => return Err(NO_PHRASE),
-                None => filled.extend(["\"", &text, "\""]),
+                None => {
+                    filled.extend(["\"", &text, "\""]);
+                    tokens.push(Text);
+                }
                 Some('"') => filled.push_str(&text),
                 Some(_) => return Err(NO_PHRASE),
             }
-            before = '"';
             has_text = true;
             rest = &rest[placeholder.len()..];
             continue;
@@ -140,15 +311,35 @@ pub fn fill(kind: &str, template: &str, subject: &Subject) -> Result<String, &'s
                 let next = rest[1..].chars().next();
                 nested |= open.is_some() && next == Some('"');
                 length += next.map_or(0, char::len_utf8);
+                if open.is_none() {
+                    tokens.push(Word(&rest[..length]));
+                }
             }
-            (Some(quote), _) if quote == character => (open, nested, before) = (None, false, quote),
+            (Some(quote), _) if quote == character => {
+                (open, nested) = (None, false);
+                tokens.push(Text);
+            }
             (Some(_), _) => {}
-            (None, '"' | '\'' | '`') => open = Some(character),
-            (None, _) if !character.is_whitespace() => {
-                before = character;
-                slashed ^= character == '/' && kind == "kibana";
+            (None, '"' | '\'' | '`') => {
+                open = Some(character);
+                unclear |= slashed;
             }
-            (None, _) => {}
+            (None, _) if character.is_whitespace() => {}
+            (None, _) => {
+                unclear |= is_comment(kind, tokens.first().copied(), rest);
+                if character == '/' && (slashed || starts_expression(kind, &tokens)) {
+                    slashed = !slashed;
+                }
+                let pair = ["||", "&&"].iter().any(|pair| rest.starts_with(pair));
+                let word = word_length(rest);
+                tokens.push(if word > 0 {
+                    length = word;
+                    Word(&rest[..length])
+                } else {
+                    length += usize::from(pair);
+                    Sign(&rest[..length])
+                });
+            }
         }
         filled.push_str(&rest[..length]);
         rest = &rest[length..];
@@ -189,7 +380,8 @@ pub fn fill_address(kind: &str, address: &str, subject: &Subject) -> Result<Url,
                 continue;
             };
             // `_a` and `_g` are the state of the Kibana pages, a query inside Rison.
-            if has(&name) || has(&value) && matches!(&*name, "_a" | "_g") {
+            let pattern = name.to_ascii_lowercase().contains("regex");
+            if has(&name) || has(&value) && (pattern || matches!(&*name, "_a" | "_g")) {
                 return Err(NO_PHRASE);
             }
             parts.push(if has(&value) {
@@ -277,6 +469,113 @@ mod tests {
         }
     }
 
+    /// The operator or the function that takes the text decides, not the character
+    /// in front of it.
+    #[test]
+    fn a_text_is_no_regular_expression() {
+        let subject = Subject::new("pays", ".*").unwrap();
+        for (kind, template) in [
+            ("grafana", r#"{app="x"} |~ "error" or "{query}""#),
+            ("grafana", r#"{app="x"} |~ "error" or {query}"#),
+            (
+                "grafana",
+                r#"{app="x"} |~ `error` or "timeout" or "{query}""#,
+            ),
+            ("grafana", r#"{app="x"} !~ "a" or "{query}""#),
+            ("grafana", r#"{app="x"} |= "a" |~ "b" or "{query}""#),
+            ("grafana", "{app=\"x\"} |~ \"error\"\n  or \"{query}\""),
+            ("grafana", r#"{app="x"} | regexp "{query}""#),
+            ("grafana", r#"{app="x"} |> "{query}""#),
+            ("grafana", r#"{app="x"} !> "<_> a" or "{query}""#),
+            ("grafana", r#"{app="x"} | pattern "{query}""#),
+            ("grafana", r#"{app="x"} | line_format "{query}""#),
+            (
+                "grafana",
+                r#"{app="x"} | label_format a="b", msg="{query}""#,
+            ),
+            ("grafana", r#"{app="x"} | json msg="{query}""#),
+            ("grafana", r#"label_replace(up, "a", "$1", "b", "{query}")"#),
+            ("grafana", r#"label_replace(up, "a", {query}, "b", "(.*)")"#),
+            (
+                "grafana",
+                r#"SELECT * FROM "logs" WHERE "msg" =~ /{query}/"#,
+            ),
+            ("grafana", r#"SELECT * FROM logs WHERE msg RLIKE "{query}""#),
+            (
+                "grafana",
+                r#"SELECT * FROM logs WHERE msg regexp ("{query}")"#,
+            ),
+            ("grafana", r#"SELECT match(msg, "{query}") FROM logs"#),
+            // What is in a comment does not count for the service.
+            ("grafana", "{app=\"x\"} # \"\n |~ \" {query}"),
+            ("grafana", "{app=\"x\"} # \"\n |= \"{query}\""),
+            ("kibana", r#"FROM logs | WHERE message RLIKE "{query}""#),
+            (
+                "kibana",
+                r#"FROM logs | WHERE message rlike ("a", "{query}")"#,
+            ),
+            ("kibana", r#"FROM logs | WHERE message LIKE "{query}""#),
+            ("kibana", r#"FROM logs | GROK message "{query}""#),
+            ("kibana", "message:/a|{query}/"),
+            ("kibana", r#"/"/ x" / {query}"#),
+            ("kibana", "FROM logs /* \" */ | WHERE a == {query}"),
+            ("grafana", r#"{app="x"} |~ ("error" or "{query}")"#),
+            ("grafana", r#"{app="x"} |~ "error" OR "{query}""#),
+            (
+                "grafana",
+                r#"SELECT * FROM logs WHERE msg NOT REGEXP BINARY "{query}""#,
+            ),
+            ("grafana", r#"SELECT * FROM logs WHERE msg ~* "{query}""#),
+            (
+                "grafana",
+                r#"SELECT * FROM logs WHERE msg RLIKE "a" || "{query}""#,
+            ),
+            ("grafana", "SELECT * FROM /{query}/"),
+        ] {
+            assert_eq!(fill(kind, template, &subject), Err(NO_PHRASE), "{template}");
+        }
+        for (kind, template) in [
+            ("grafana", r#"{app="x"} |= "error" or "{query}""#),
+            ("grafana", r#"{app="x"} |~ "a|b" |= "{query}""#),
+            ("grafana", r#"{app=~"x|y", test="{testName}"} != "{query}""#),
+            ("grafana", r#"{app="x"} | json | msg="{query}""#),
+            (
+                "grafana",
+                r#"{app="x"} | regexp "(?P<m>a)" | m = "{query}""#,
+            ),
+            (
+                "grafana",
+                r#"sum(rate({app="x"} |= "{query}" [5m])) / sum(rate({app="x"} |= "{query}"[5m]))"#,
+            ),
+            (
+                "grafana",
+                r#"label_replace(rate({app="x"} |= "{query}" [1m]), "a", "$1", "b", "(.*)")"#,
+            ),
+            (
+                "grafana",
+                r#"up{job="{testName}"} or down{job="{testName}"}"#,
+            ),
+            ("grafana", "message:({query} or {testName})"),
+            ("grafana", r#"{app="x"} | logfmt --strict | msg="{query}""#),
+            ("grafana", r#"{app="x"} | json != "{query}""#),
+            ("grafana", r#"{app="x"} |= "a" or "b" or "{query}" | json"#),
+            (
+                "grafana",
+                r#"SELECT * FROM logs WHERE msg IN ("a", "{query}")"#,
+            ),
+            ("kibana", "FROM logs | WHERE message == {query}"),
+            ("kibana", "match:{query} and issue #12"),
+            ("kibana", "url:http://shop.example.test and {query}"),
+            (
+                "kibana",
+                "level:error and (message:{query} or not test:{testName})",
+            ),
+            ("sentry", "is:unresolved {query}"),
+        ] {
+            assert!(fill(kind, template, &subject).is_ok(), "{template}");
+        }
+    }
+
     #[test]
     fn a_text_is_no_part_of_a_regular_expression_of_kibana() {
         let subject = Subject::new("pays", ".*").unwrap();
@@ -298,6 +597,7 @@ mod tests {
         for address in [
             "https://k.example.test/app?_a=(query:(language:kuery,query:{query}))",
             "https://k.example.test/?{query}=1",
+            "https://k.example.test/?query=a&regexp={query}",
             "https://k.example.test/?source={%22query%22:%22{query}%22}",
         ] {
             assert_eq!(fill(address), Err(NO_PHRASE), "{address}");

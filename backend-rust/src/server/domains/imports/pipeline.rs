@@ -11,6 +11,7 @@
 
 use super::{
     allure::{self, Checksum, FileRef, Place, Step, TestResult},
+    identity,
     marks::{self, Kind, Mark},
     report::{MAX_FILE, Report, Unreadable},
     slots::Slots,
@@ -173,7 +174,7 @@ pub async fn run(
         super::blocking(move || survey(&report, replaces)).await?
     };
     let writer = storage::writer(state).await?;
-    let mark = start(state, user, project, &target, survey.identity).await?;
+    let mark = start(state, user, project, &target, &survey.identity).await?;
     let mut import = Import {
         state,
         user,
@@ -208,8 +209,7 @@ struct Survey {
     parts: Vec<Vec<String>>,
     /// The tests, when their old results are to be deleted.
     tests: Tests,
-    /// See [`marks::tests_of`].
-    identity: String,
+    identity: identity::Tests,
     warnings: Warnings,
 }
 
@@ -227,7 +227,7 @@ struct Surveyed {
 /// It blocks.
 fn survey(report: &Report, replaces: bool) -> Result<Survey, HttpError> {
     let mut found = Vec::new();
-    let (mut tests, mut identity) = (Tests::new(), Vec::new());
+    let (mut tests, mut identity) = (Tests::new(), identity::Tests::default());
     let (mut warnings, mut rows) = (Warnings::new(), 0);
     for file in report.results() {
         let result = match read_result(report, file) {
@@ -256,7 +256,7 @@ fn survey(report: &Report, replaces: bool) -> Result<Survey, HttpError> {
             )));
         }
         let place = result.place();
-        identity.push(place.test(&item.name));
+        identity.add(&item.name, &place, result.parameters.as_ref());
         if replaces {
             tests.entry(item.name).or_default().push(place);
         }
@@ -278,7 +278,7 @@ fn survey(report: &Report, replaces: bool) -> Result<Survey, HttpError> {
     Ok(Survey {
         parts: divide(found),
         tests,
-        identity: marks::tests_of(identity),
+        identity,
         warnings,
     })
 }
@@ -324,7 +324,7 @@ async fn start(
     user: &CurrentUser,
     project: &str,
     target: &Target,
-    tests: String,
+    tests: &identity::Tests,
 ) -> Result<Mark, HttpError> {
     let mut db = state.db().await?;
     let transaction = db.transaction().await?;

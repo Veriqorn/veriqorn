@@ -21,13 +21,14 @@ const ARGUMENTS: &str = "{{selectorArgs}}";
 /// Escapes a test name for the regular expression of `--grep`.
 ///
 /// npm 7 and 8 put the arguments of `npx` and of a script into double quotes and
-/// let another shell read them. So what means something there is written as a
-/// code, and a name never looks like an option.
+/// let another shell read them, and an old `bun run` in a script even leaves out
+/// the quotes. So what starts or ends a command there is written as a code, and a
+/// name never looks like an option.
 fn escape_pattern(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for (index, character) in value.chars().enumerate() {
         match character {
-            '"' | '\'' | '`' | '$' => {
+            '"' | '\'' | '`' | '$' | ';' | '&' | '|' | '<' | '>' | '\0'..='\x1f' => {
                 escaped.push_str(&format!("\\x{:02x}", u32::from(character)));
                 continue;
             }
@@ -35,7 +36,7 @@ fn escape_pattern(value: &str) -> String {
                 escaped.push_str("[-]");
                 continue;
             }
-            '.' | '*' | '+' | '?' | '^' | '{' | '}' | '(' | ')' | '|' | '[' | ']' | '\\' => {
+            '.' | '*' | '+' | '?' | '^' | '{' | '}' | '(' | ')' | '[' | ']' | '\\' => {
                 escaped.push('\\');
             }
             _ => {}
@@ -44,6 +45,9 @@ fn escape_pattern(value: &str) -> String {
     }
     escaped
 }
+
+/// The start of an expression for more than one test.
+const ALTERNATIVES: &str = "(?:";
 
 /// The expression that selects the tests, and the arguments for the runner.
 /// `selectors` are the stored ones: objects with `kind` and `value`.
@@ -57,7 +61,12 @@ pub fn selection(framework: &str, selectors: &[Value]) -> (String, Vec<String>) 
         }
     });
     if framework == "playwright" {
-        let expression = values.collect::<Vec<_>>().join("|");
+        let mut expression = values.collect::<Vec<_>>().join("|");
+        if selectors.len() > 1 {
+            // For a shell that reads it without quotes this is an error, not a
+            // command after a `|`.
+            expression = format!("{ALTERNATIVES}{expression})");
+        }
         let arguments = vec!["--grep".to_owned(), expression.clone()];
         (expression, arguments)
     } else {
@@ -271,7 +280,9 @@ fn argument(template: &str, at: usize, name: &str, values: &[String]) -> Option<
         .map(|word| word.text.as_str())
         .collect();
     let runner = Runner::of(&before)?;
-    if runner.expands && values.iter().any(|value| value.contains(['$', '`'])) {
+    if runner.expands && values.iter().any(|value| value.contains(['$', '`']))
+        || runner.script && values.iter().any(|value| separates_commands(value))
+    {
         return None;
     }
     let allowed = if name == ARGUMENTS {
@@ -286,6 +297,13 @@ fn argument(template: &str, at: usize, name: &str, values: &[String]) -> Option<
     allowed.then_some(quotes)
 }
 
+/// Whether a shell that reads the text without quotes would find another command or
+/// a file in it. [`escape_pattern`] leaves nothing of that.
+fn separates_commands(value: &str) -> bool {
+    value.contains([';', '&', '<', '>', '\n', '\r'])
+        || value.contains('|') && !value.starts_with(ALTERNATIVES)
+}
+
 /// How a test runner takes the tests to run.
 struct Runner {
     options: &'static [&'static str],
@@ -296,6 +314,9 @@ struct Runner {
     /// npm 7 and 8 let another shell read the arguments in double quotes. Only
     /// [`escape_pattern`] leaves nothing there that it would expand.
     expands: bool,
+    /// A script can start `bun run`, and up to version 1.1.31 that writes the
+    /// arguments into a new command line without quotes.
+    script: bool,
 }
 
 const MAVEN: Runner = Runner {
@@ -303,24 +324,28 @@ const MAVEN: Runner = Runner {
     apart: false,
     alone: false,
     expands: false,
+    script: false,
 };
 const GRADLE: Runner = Runner {
     options: &["--tests"],
     apart: true,
     alone: false,
     expands: false,
+    script: false,
 };
 const PYTEST: Runner = Runner {
     options: &["-k"],
     apart: true,
     alone: true,
     expands: false,
+    script: false,
 };
 const PLAYWRIGHT: Runner = Runner {
     options: &["--grep", "-g"],
     apart: true,
     alone: true,
     expands: false,
+    script: false,
 };
 /// A script of `package.json`. The package manager passes the arguments on.
 const SCRIPT: Runner = Runner {
@@ -328,6 +353,7 @@ const SCRIPT: Runner = Runner {
     apart: true,
     alone: false,
     expands: false,
+    script: true,
 };
 
 /// Options of test runners that take no value.
@@ -571,6 +597,41 @@ mod tests {
             let argument = serde_json::to_string(&expression).unwrap();
             let command = format!("npx {argument}");
             assert_eq!(shells.run(&command), format!("<{expression}>"));
+        }
+    }
+
+    /// A script can start `bun run`, and Bun up to version 1.1.31 writes the
+    /// arguments of a script into a new command line without quotes.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_is_no_command_for_a_script_that_uses_an_old_bun() {
+        let shells = Shells::new();
+        let bun = "#!/bin/sh\nshift 3\nexec sh -c \"playwright test $*\"\n";
+        std::fs::write(shells.0.join("bin/npm"), bun).unwrap();
+        let mut cases: Vec<Vec<&str>> = HOSTILE.iter().map(|name| vec![*name]).collect();
+        cases.push(vec!["a", "touch canary"]);
+        cases.push(vec!["a\ntouch canary"]);
+        cases.push(HOSTILE.to_vec());
+        for names in cases {
+            let (expression, arguments) = selection("playwright", &selectors(&names));
+            for template in [
+                "npm run e2e -- --grep \"{{selectorExpression}}\"",
+                "npm run e2e -- {{selectorArgs}}",
+            ] {
+                shells.run(&render(template, &expression, &arguments).unwrap());
+            }
+        }
+        // A name for JUnit has no codes for these characters.
+        let separate = |name: &&&str| name.contains([';', '&', '|', '>']);
+        for name in HOSTILE.iter().filter(separate).chain(&["a\ntouch canary"]) {
+            let (expression, arguments) = selection("junit", &selectors(&[name]));
+            for template in [
+                "npm test -- -t \"{{selectorExpression}}\"",
+                "yarn test:unit {{selectorArgs}}",
+            ] {
+                assert_eq!(render(template, &expression, &arguments), None, "{name}");
+            }
+            assert!(render("mvn test {{selectorArgs}}", &expression, &arguments).is_some());
         }
     }
 

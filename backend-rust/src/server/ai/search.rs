@@ -2,17 +2,18 @@
 //!
 //! The first way looks for lines that contain the identifiers or the words of
 //! the query, and prefers definitions, named files and frames of a stack trace.
-//! When no line contains them, it looks for a word with a typing mistake. It
-//! reads local repositories as they are now, and only their indexed files, as
-//! the search of the Bun backend did.
+//! When no line contains them, it looks for a word with a typing mistake.
 //!
-//! When it finds nothing, the second way ranks whole chunks of the index by
+//! When it finds nothing, the second way ranks whole chunks of the files by
 //! their words. `VERIQORN_AI_SEARCH_ENGINE=legacy` leaves only the second.
+//!
+//! Both read local repositories as they are now, and only their indexed files. A
+//! file that is gone, ignored or excluded since is never found.
 
 use super::{
     catalog::{self, CHUNK_STEP, Catalog, MAX_SOURCE_BYTES, SourceFile, chunks},
     prefix,
-    repositories::{self, Filter},
+    repositories::{self, Local},
     to_fixed,
 };
 use crate::{
@@ -28,7 +29,6 @@ use serde_json::{Value, json};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -42,8 +42,10 @@ const MAX_LINES_PER_FILE: usize = 24;
 const MAX_QUERY: usize = 20_000;
 /// Searches that run at the same time. Each one keeps a processor busy.
 const PARALLEL: usize = 4;
-/// How long a search reads local files again. The rest counts as indexed.
+/// How long a search reads local files again. Of the rest it reads what it finds.
 const REFRESH: Duration = Duration::from_secs(2);
+/// How often it searches again because a file that it found has changed.
+const MAX_ROUNDS: usize = 4;
 /// How long it looks for a word with a typing mistake.
 const FUZZY: Duration = Duration::from_millis(200);
 const MAX_FUZZY: usize = 32;
@@ -150,16 +152,15 @@ pub async fn search(state: &ServerState, project: &str, query: Query) -> Result<
     let slot = counters.slots.clone().acquire_owned().await;
     let slot = slot.map_err(HttpError::internal)?;
     let by_lines = state.config.ai.search_lines;
-    let catalog = catalog::load(state, project).await?.unwrap_or_default();
-    let roots = if by_lines && !catalog.files.is_empty() {
-        local_roots(state, project).await
-    } else {
-        HashMap::new()
-    };
+    let index = catalog::with_repositories(state, project).await?;
+    let (catalog, repositories) = index.unwrap_or_default();
+    let roots = state.config.ai.repository_roots.clone();
     let found = tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        let changed = changed_files(&catalog, &roots, &query);
-        run(&catalog, &changed, &query, by_lines)
+        let locals = repositories::locals(&repositories, &roots);
+        let mut files = Files::new(&catalog, locals);
+        files.refresh(&query, REFRESH);
+        files.search(&query, by_lines)
     })
     .await
     .map_err(HttpError::internal)?;
@@ -181,7 +182,7 @@ pub async fn diagnostics(state: &ServerState) -> Result<Value, HttpError> {
         .totals
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let summary = catalog::summary(state, DEFAULT_PROJECT_ID).await?;
+    let summary = catalog::summary(&**state.db().await?, DEFAULT_PROJECT_ID).await?;
     Ok(json!({
         "searches": totals.searches,
         "lineSearches": totals.by_lines,
@@ -191,23 +192,6 @@ pub async fn diagnostics(state: &ServerState) -> Result<Value, HttpError> {
         "lastGeneratedAt": summary.map(|summary| summary.generated_at),
         "configuredEngine": if state.config.ai.search_lines { "lines" } else { "legacy" },
     }))
-}
-
-/// The directories of the local repositories of the project, by their id. A
-/// search does not fail when the settings cannot be read: it has the index.
-async fn local_roots(state: &ServerState, project: &str) -> HashMap<String, (PathBuf, Filter)> {
-    let Ok(configured) = repositories::configured(state, project).await else {
-        return HashMap::new();
-    };
-    let allowed = &state.config.ai.repository_roots;
-    configured
-        .iter()
-        .filter_map(|repository| {
-            let (path, filter) = repository.local()?;
-            let root = repositories::resolve_local(allowed, path)?;
-            Some((repository.id.clone(), (root, filter.clone())))
-        })
-        .collect()
 }
 
 /// The indexed files that have changed since, by their position in the catalog.
@@ -221,46 +205,113 @@ fn selected(query: &Query, file: &SourceFile) -> bool {
         && (query.path_prefixes.is_empty() || prefixes.any(|start| file.path.starts_with(start)))
 }
 
-fn changed_files(
-    catalog: &Catalog,
-    roots: &HashMap<String, (PathBuf, Filter)>,
-    query: &Query,
-) -> Changed {
-    let started = Instant::now();
-    let mut changed = Changed::new();
-    let mut bytes = 0;
-    for (position, file) in catalog.files.iter().enumerate() {
-        if bytes > MAX_SOURCE_BYTES || started.elapsed() > REFRESH {
-            break;
+/// The files of an index, and what is known about them now.
+struct Files<'a> {
+    catalog: &'a Catalog,
+    locals: HashMap<String, Option<Local>>,
+    /// Whether a file was read, by its position in the catalog.
+    checked: Vec<bool>,
+    changed: Changed,
+}
+
+impl<'a> Files<'a> {
+    fn new(catalog: &'a Catalog, locals: HashMap<String, Option<Local>>) -> Self {
+        Self {
+            catalog,
+            locals,
+            checked: vec![false; catalog.files.len()],
+            changed: Changed::new(),
         }
-        let Some((root, filter)) = roots.get(&file.repository) else {
-            continue;
+    }
+
+    /// Reads a file of a local repository. `false` when it is as it was indexed or
+    /// was read before.
+    fn has_changed(&mut self, position: usize) -> bool {
+        if std::mem::replace(&mut self.checked[position], true) {
+            return false;
+        }
+        let file = &self.catalog.files[position];
+        let Some(local) = self.locals.get_mut(&file.repository) else {
+            return false;
         };
-        if !selected(query, file) {
-            continue;
+        let content = local.as_mut().and_then(|local| local.read(&file.path));
+        if content.as_ref() == Some(&file.content) {
+            return false;
         }
-        match repositories::read_current(root, filter, &file.path) {
-            Some(content) if content == file.content => {}
-            content => {
-                bytes += content.as_ref().map_or(0, String::len);
-                let file = content.map(|content| SourceFile {
-                    repository: file.repository.clone(),
-                    path: file.path.clone(),
-                    content,
-                });
-                changed.insert(position, file);
+        let file = content.map(|content| SourceFile {
+            repository: file.repository.clone(),
+            path: file.path.clone(),
+            content,
+        });
+        self.changed.insert(position, file);
+        true
+    }
+
+    /// Reads the files that the query selects, as far as the time allows.
+    fn refresh(&mut self, query: &Query, time: Duration) {
+        let started = Instant::now();
+        let mut bytes = 0;
+        for (position, file) in self.catalog.files.iter().enumerate() {
+            if bytes > MAX_SOURCE_BYTES || started.elapsed() > time {
+                break;
+            }
+            if selected(query, file) && self.has_changed(position) {
+                let new = self.changed[&position].as_ref();
+                bytes += new.map_or(0, |file| file.content.len());
             }
         }
     }
-    changed
+
+    /// Searches until no file that was found has changed. After some rounds it
+    /// leaves out those that have.
+    fn search(&mut self, query: &Query, by_lines: bool) -> Found {
+        let mut found = run(self.catalog, &self.changed, query, by_lines);
+        // Where one file has changed there can be many. So it looks at more.
+        let wide = Query {
+            top_k: Some(MAX_RESULTS),
+            ..query.clone()
+        };
+        for round in 1.. {
+            let mut changed = HashSet::new();
+            for item in &found.items {
+                let is_source = |file: &SourceFile| {
+                    file.path == item.path && file.repository == item.repository
+                };
+                let position = self.catalog.files.iter().position(is_source);
+                if position.is_some_and(|position| self.has_changed(position)) {
+                    changed.insert((item.repository.clone(), item.path.clone()));
+                }
+            }
+            if changed.is_empty() || round == MAX_ROUNDS {
+                let is_new = |item: &Evidence| {
+                    changed.contains(&(item.repository.clone(), item.path.clone()))
+                };
+                found.items.retain(|item| !is_new(item));
+                break;
+            }
+            found = run(self.catalog, &self.changed, &wide, by_lines);
+        }
+        found.items.truncate(results(query));
+        found
+    }
+}
+
+/// How many results a query asks for.
+fn results(query: &Query) -> usize {
+    query.top_k.unwrap_or(10).clamp(1, MAX_RESULTS)
 }
 
 fn run(catalog: &Catalog, changed: &Changed, query: &Query, by_lines: bool) -> Found {
     let text = prefix(&query.text, MAX_QUERY);
-    let top_k = query.top_k.unwrap_or(10).clamp(1, MAX_RESULTS);
+    let top_k = results(query);
     let indexed = catalog.files.iter().enumerate();
-    let (positions, files): (Vec<usize>, Vec<&SourceFile>) =
-        indexed.filter(|(_, file)| selected(query, file)).unzip();
+    let files: Vec<&SourceFile> = indexed
+        .filter(|(_, file)| selected(query, file))
+        .filter_map(|(position, file)| match changed.get(&position) {
+            Some(changed) => changed.as_ref(),
+            None => Some(file),
+        })
+        .collect();
     let chunks_searched = files.iter().map(|file| chunks(&file.content).len()).sum();
     let found = |items, engine, fallback| Found {
         items,
@@ -271,15 +322,7 @@ fn run(catalog: &Catalog, changed: &Changed, query: &Query, by_lines: bool) -> F
     if !by_lines {
         return found(search_chunks(&files, text, query, top_k), "legacy", false);
     }
-    let current: Vec<&SourceFile> = positions
-        .iter()
-        .zip(&files)
-        .filter_map(|(position, file)| match changed.get(position) {
-            Some(changed) => changed.as_ref(),
-            None => Some(*file),
-        })
-        .collect();
-    let items = search_lines(&current, text, query, top_k);
+    let items = search_lines(&files, text, query, top_k);
     if items.is_empty() && chunks_searched > 0 {
         return found(search_chunks(&files, text, query, top_k), "legacy", true);
     }
@@ -839,6 +882,7 @@ fn search_chunks(files: &[&SourceFile], text: &str, query: &Query, top_k: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::ai::{repositories::Repository, testing::Directory};
 
     fn catalog() -> Catalog {
         let file = |repository: &str, path: &str, content: &str| SourceFile {
@@ -1010,11 +1054,52 @@ mod tests {
         let found = run(&catalog, &changed, &text("renamedDiscount"), true);
         assert_eq!(found.items.len(), 1);
         assert_eq!(found.items[0].lines, Some((1, 2)));
-        // What the files do not hold now is not found by lines.
-        let found = run(&catalog, &changed, &text("applyDiscount"), true);
-        assert_eq!(found.engine, "legacy");
-        let found = run(&catalog, &changed, &text("elsewhere"), true);
-        assert_eq!(found.engine, "legacy");
+        // What the files do not hold now is not found, in neither way.
+        for query in ["applyDiscount", "elsewhere"] {
+            for by_lines in [true, false] {
+                let found = run(&catalog, &changed, &text(query), by_lines);
+                assert_eq!((found.items, found.engine), (vec![], "legacy"), "{query}");
+            }
+        }
+    }
+
+    /// A search has only some time to read files. What it finds is always checked.
+    #[test]
+    fn a_file_that_was_not_read_in_time_is_checked_when_it_is_found() {
+        let directory = Directory::new();
+        let names: Vec<_> = (0..20)
+            .map(|number| format!("src/{number:02}.ts"))
+            .collect();
+        let indexed = |name: &String| SourceFile {
+            repository: "app".into(),
+            path: name.clone(),
+            content: format!("export const oldMarker = '{name}'\n"),
+        };
+        let catalog = Catalog {
+            repository_ids: vec!["app".into()],
+            files: names.iter().map(indexed).collect(),
+            ..Catalog::default()
+        };
+        directory.write(&names[1], "export const newMarker = 1\n");
+        directory.write(&names[19], &catalog.files[19].content);
+        let entry = json!({"id": "app", "localPath": directory.path()});
+        let repository = Repository::parse(entry.as_object().unwrap()).unwrap();
+        let roots = [directory.path().to_owned()];
+        for by_lines in [true, false] {
+            let search = |query: &str, top_k: usize| {
+                let locals = repositories::locals(std::slice::from_ref(&repository), &roots);
+                let query = Query {
+                    top_k: Some(top_k),
+                    ..text(query)
+                };
+                let found = Files::new(&catalog, locals).search(&query, by_lines);
+                let items = found.items.into_iter();
+                items.map(|item| item.path).collect::<Vec<_>>()
+            };
+            for top_k in [1, 10, 50] {
+                assert_eq!(search("oldMarker", top_k), [&*names[19]], "{top_k}");
+            }
+        }
     }
 
     #[test]

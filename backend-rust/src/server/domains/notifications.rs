@@ -7,7 +7,7 @@ use crate::{
     notifications::{insert_delivery, read_history, read_rules, write_rules},
     server::{
         auth::{
-            CurrentUser, ProjectMaintainer, ProjectViewer,
+            CurrentUser, ProjectMaintainer, ProjectViewer, SessionOnly,
             project::{self, ProjectRole},
         },
         error::HttpError,
@@ -102,15 +102,16 @@ async fn history(
 async fn get_rules(
     State(state): State<ServerState>,
     access: ProjectViewer,
+    session: Result<SessionOnly, HttpError>,
 ) -> Result<Reply, HttpError> {
     let mut rules = load_rules(&state, &access.project_id).await?;
-    if !access.maintains {
+    if !access.maintains || session.is_err() {
         mask_secrets(&mut rules);
     }
     Ok(ok(rules))
 }
 
-/// What a viewer sees in place of a secret.
+/// What a viewer and an API key see in place of a secret.
 const MASKED: &str = "********";
 
 /// The address of a webhook is its secret. Rules have no fixed schema, so this
@@ -153,6 +154,7 @@ async fn load_rules(state: &ServerState, project: &str) -> Result<Value, HttpErr
 async fn set_rules(
     State(state): State<ServerState>,
     access: ProjectMaintainer,
+    _: SessionOnly,
     JsonBody(rules): JsonBody,
 ) -> Result<Reply, HttpError> {
     let mut db = state.db().await?;
@@ -410,6 +412,32 @@ mod tests {
             let refused = server.refusal("GET", &url, &user, Value::Null).await;
             assert_eq!(refused, format!("400 {code}"));
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL, see server/testing.rs"]
+    async fn an_api_key_sets_no_address_and_sees_none() {
+        let server = TestServer::start().await;
+        let admin = server.admin().await;
+        let key = json!({"name": "ci"});
+        let key = server
+            .data("POST", "/api/v1/me/api-keys", &admin, key)
+            .await;
+        let key = key["key"].as_str().unwrap();
+        let path = "/api/v1/projects/default/notification-rules";
+        let rules = json!({"enabled": true, "destinations": [
+            {"id": "ops", "type": "slack", "url": "https://hooks.example.test/secret"},
+        ]});
+        let refused = server.refusal("PUT", path, key, rules.clone()).await;
+        assert_eq!(refused, "403 API_KEY_NEEDS_SESSION");
+        server.data("PUT", path, &admin, rules.clone()).await;
+        let seen = server.data("GET", path, key, Value::Null).await;
+        assert_eq!(seen["destinations"][0]["url"], MASKED);
+        assert_eq!(server.data("GET", path, &admin, Value::Null).await, rules);
+        // A test message goes to the stored address and ends with that.
+        let path = format!("{path}/test-delivery");
+        let report = server.data("POST", &path, key, Value::Null).await;
+        assert_eq!(report["failed"], 1);
     }
 
     #[tokio::test]

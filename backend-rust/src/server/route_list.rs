@@ -268,14 +268,196 @@ pub const AI: &[ListedRoute] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::{app, config::Config, db, domains, state::ServerState};
+    use crate::server::{
+        app, config::Config, db, domains, state::ServerState, testing::TestServer,
+    };
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
     };
-    use serde_json::Value;
+    use serde_json::{Value, json};
     use std::collections::BTreeSet;
     use tower::ServiceExt;
+
+    /// The changing routes that need a session. What they change goes on after the
+    /// API key is deleted: an account, a role, a key, a secret, a setting, an
+    /// address that the server sends to, or the installed version.
+    #[rustfmt::skip]
+    const NEEDS_SESSION: &[(&str, &str)] = &[
+        ("POST", "/api/v1/me"),
+        ("PUT", "/api/v1/me"),
+        ("POST", "/api/v1/me/api-keys"),
+        ("POST", "/api/v1/me/password"),
+        ("PUT", "/api/v1/profile"),
+        ("PUT", "/api/v1/profile/"),
+        ("POST", "/api/v1/profile/api-keys"),
+        ("PUT", "/profile"),
+        ("POST", "/profile/api-keys"),
+        ("POST", "/api/v1/users/"),
+        ("PUT", "/api/v1/users/{id}"),
+        ("DELETE", "/api/v1/users/{id}"),
+        ("POST", "/api/v1/projects/{projectId}/members"),
+        ("POST", "/api/v1/projects/{projectId}/memberships"),
+        ("PUT", "/api/v1/projects/{projectId}/notification-rules"),
+        ("POST", "/api/v1/settings/{key}"),
+        ("PUT", "/api/v1/settings/{key}"),
+        ("DELETE", "/api/v1/settings/{key}"),
+        ("PUT", "/api/v1/settings/branding/logo"),
+        ("POST", "/settings/{key}"),
+        ("DELETE", "/settings/{key}"),
+        ("POST", "/settings/logo"),
+        ("DELETE", "/settings/logo"),
+        ("POST", "/api/v1/system/storage/connections"),
+        ("POST", "/api/v1/system/storage/connections/{id}/activate"),
+        ("POST", "/api/v1/platform-update/jobs"),
+        ("PUT", "/api/v1/ai/auto-index/config"),
+        ("POST", "/api/v1/ai/auto-index/webhook-secrets/regenerations"),
+    ];
+
+    /// The changing routes that take an API key. They write data of a project or of
+    /// the user, start work that ends, or take access away. CI needs many of them.
+    #[rustfmt::skip]
+    const TAKES_API_KEY: &[(&str, &str)] = &[
+        // Signing in and out, and the end of an API key.
+        ("POST", "/api/v1/auth/login"),
+        ("POST", "/api/v1/auth/logout"),
+        ("POST", "/api/v1/auth/session"),
+        ("DELETE", "/api/v1/auth/session"),
+        ("POST", "/auth/login"),
+        ("POST", "/auth/logout"),
+        ("DELETE", "/api/v1/me/api-keys/{id}"),
+        ("DELETE", "/api/v1/profile/api-keys/{id}"),
+        ("DELETE", "/profile/api-keys/{id}"),
+        // Projects, their data and the end of a role.
+        ("POST", "/api/v1/projects/"),
+        ("PATCH", "/api/v1/projects/{projectId}"),
+        ("DELETE", "/api/v1/projects/{projectId}"),
+        ("DELETE", "/api/v1/projects/{projectId}/members/{userId}"),
+        ("DELETE", "/api/v1/projects/{projectId}/memberships/{userId}"),
+        ("POST", "/api/v1/projects/{projectId}/test-case-ids/reservations"),
+        ("POST", "/api/v1/projects/{projectId}/dashboards/"),
+        ("PUT", "/api/v1/projects/{projectId}/dashboards/{dashboardId}"),
+        ("DELETE", "/api/v1/projects/{projectId}/dashboards/{dashboardId}"),
+        // Runs, imports and reruns.
+        ("POST", "/api/v1/projects/{projectId}/runs/"),
+        ("POST", "/api/v1/projects/{projectId}/runs/{runId}/complete"),
+        ("POST", "/allure-import/import"),
+        ("POST", "/api/v1/projects/{projectId}/imports/allure-jobs"),
+        ("POST", "/api/v1/projects/{projectId}/imports/allure/batch-files"),
+        ("POST", "/api/v1/projects/{projectId}/imports/allure/ci-zip"),
+        ("POST", "/api/v1/projects/{projectId}/imports/allure/files"),
+        ("POST", "/api/v1/projects/{projectId}/imports/allure/path"),
+        ("POST", "/upload/allure-results"),
+        ("POST", "/upload/allure-results-from-path"),
+        ("POST", "/upload/allure-results-multiple"),
+        ("POST", "/upload/ci/allure-results"),
+        ("POST", "/api/v1/projects/{projectId}/runs/{runId}/rerun"),
+        ("POST", "/api/v1/projects/{projectId}/reruns/{rerunJobId}/cancel"),
+        ("POST", "/api/v1/projects/{projectId}/reruns/{rerunJobId}/status"),
+        // One message to the addresses that are stored, one check of a storage.
+        ("POST", "/api/v1/projects/{projectId}/notification-rules/test-delivery"),
+        ("POST", "/api/v1/system/storage/connections/{id}/check"),
+        // The conversations of the user.
+        ("POST", "/api/v1/chat/conversations"),
+        ("DELETE", "/api/v1/chat/conversations/{id}"),
+        ("POST", "/api/v1/chat/conversations/{id}/message-streams"),
+        ("POST", "/api/v1/chat/conversations/{id}/messages"),
+        ("PUT", "/api/v1/chat/conversations/{id}/title"),
+        ("DELETE", "/api/v1/chat/messages/{messageId}"),
+        ("POST", "/chat/conversations"),
+        ("DELETE", "/chat/conversations/{id}"),
+        ("POST", "/chat/conversations/{id}/messages"),
+        ("POST", "/chat/conversations/{id}/messages/stream"),
+        ("POST", "/api/v1/mcp/messages"),
+        ("POST", "/mcp/message"),
+        ("POST", "/api/v1/ai-analysis/chat/{testResultId}"),
+        ("DELETE", "/api/v1/ai-analysis/chat/message/{messageId}"),
+        // Questions, tests of connections and jobs with an end.
+        ("POST", "/ai-analysis/connectors/test"),
+        ("POST", "/ai-analysis/failures/analyze"),
+        ("POST", "/ai-analysis/index/repositories"),
+        ("POST", "/ai-analysis/llm/test-connection"),
+        ("POST", "/ai-analysis/repositories/test-connection"),
+        ("POST", "/ai-analysis/retrieve/benchmark"),
+        ("POST", "/ai-analysis/retrieve/evidence"),
+        ("POST", "/api/v1/ai-analysis/auto-index/jobs"),
+        ("POST", "/api/v1/ai-analysis/coverage/{projectId}/recommendation-jobs"),
+        ("POST", "/api/v1/ai-analysis/failures/analyze"),
+        ("POST", "/api/v1/ai/auto-index/jobs"),
+        ("POST", "/api/v1/ai/connectors/test-runs"),
+        ("POST", "/api/v1/ai/evidence-searches"),
+        ("POST", "/api/v1/ai/failure-analyses"),
+        ("POST", "/api/v1/ai/index-jobs"),
+        ("POST", "/api/v1/ai/llm/test-connections"),
+        ("POST", "/api/v1/ai/repositories/test-connections"),
+        ("POST", "/api/v1/ai/retrieval-benchmarks"),
+        ("POST", "/api/v1/projects/{projectId}/kb/generation-jobs"),
+        ("POST", "/api/v1/projects/{projectId}/test-coverage/inventory-jobs"),
+        ("POST", "/api/v1/projects/{projectId}/test-coverage/recommendation-jobs"),
+        // These have a secret of their own and no account.
+        ("POST", "/webhooks/azure-devops"),
+        ("POST", "/webhooks/bitbucket"),
+        ("POST", "/webhooks/generic"),
+        ("POST", "/webhooks/github"),
+        ("POST", "/webhooks/gitlab"),
+        ("POST", "/api/v1/webhooks/azure-devops"),
+        ("POST", "/api/v1/webhooks/bitbucket"),
+        ("POST", "/api/v1/webhooks/generic"),
+        ("POST", "/api/v1/webhooks/github"),
+        ("POST", "/api/v1/webhooks/gitlab"),
+    ];
+
+    fn changing() -> BTreeSet<(&'static str, &'static str)> {
+        listed()
+            .filter(|route| !["GET", "WS"].contains(&route.method))
+            .map(|route| (route.method, route.path))
+            .collect()
+    }
+
+    #[test]
+    fn every_changing_route_says_whether_it_takes_an_api_key() {
+        let needs: BTreeSet<_> = NEEDS_SESSION.iter().copied().collect();
+        let takes: BTreeSet<_> = TAKES_API_KEY.iter().copied().collect();
+        assert_eq!(needs.intersection(&takes).count(), 0);
+        let said: BTreeSet<_> = needs.union(&takes).copied().collect();
+        let listed = changing();
+        let missing: Vec<_> = listed.symmetric_difference(&said).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL, see server/testing.rs"]
+    async fn an_api_key_is_refused_where_the_effect_would_outlive_it() {
+        let server = TestServer::start().await;
+        let admin = server.admin().await;
+        let project = json!({"name": "Shop"});
+        let project = server
+            .data("POST", "/api/v1/projects", &admin, project)
+            .await;
+        let project = project["id"].as_str().unwrap();
+        let key = json!({"name": "ci"});
+        let key = server
+            .data("POST", "/api/v1/me/api-keys", &admin, key)
+            .await;
+        let key = key["key"].as_str().unwrap();
+        // The archiving of the project and the end of the sessions come last.
+        let taken = TAKES_API_KEY.iter().rev().map(|route| (route, false));
+        let routes = NEEDS_SESSION.iter().map(|route| (route, true)).chain(taken);
+        let mut wrong = Vec::new();
+        for ((method, path), needs_session) in routes {
+            let path = path
+                .replace("{projectId}", project)
+                .replace("{key}", "testRerunProfiles")
+                .replace("{id}", "1")
+                .replace(['{', '}'], "");
+            let (status, reply) = server.call(method, &path, key, json!({})).await;
+            let refused = reply["error"]["code"] == "API_KEY_NEEDS_SESSION";
+            if refused != needs_session {
+                wrong.push(format!("{method} {path}: {status} {reply}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 
     /// `/projects/` and `/projects` are one route.
     fn key(method: &str, path: &str) -> String {

@@ -7,6 +7,7 @@
 mod allure;
 mod directory;
 mod form;
+mod identity;
 mod marks;
 mod pipeline;
 mod report;

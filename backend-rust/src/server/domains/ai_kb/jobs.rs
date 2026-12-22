@@ -245,7 +245,7 @@ fn no_sources(problems: &[String]) -> HttpError {
 /// The source index of this project, or, when it has none, the files of its
 /// repositories. Those are not stored as an index.
 async fn sources(state: &ServerState, project: &str) -> Result<Arc<Catalog>, HttpError> {
-    if let Some(catalog) = catalog::load(state, project).await?
+    if let Some(catalog) = catalog::present(state, project).await?
         && !catalog.files.is_empty()
     {
         return Ok(catalog);

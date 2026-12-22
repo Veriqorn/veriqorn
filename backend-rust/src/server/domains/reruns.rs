@@ -1251,7 +1251,7 @@ mod tests {
         assert_eq!(sent["triggerMode"], "full_pipeline");
         assert_eq!(
             sent["command"],
-            r#"npx playwright test --grep "logs in \x22\x24&\x22|17""#
+            r#"npx playwright test --grep "(?:logs in \x22\x24\x26\x22|17)""#
         );
         assert_eq!(sent["commandArgs"][0], "--grep");
         assert_eq!(sent["selectors"].as_array().unwrap().len(), 2);

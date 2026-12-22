@@ -8,9 +8,8 @@
 //!
 //! Who changes a mark has the lock of its run, except to renew it.
 
-use super::allure::Checksum;
-use crate::server::{error::HttpError, hex};
-use ring::digest;
+use super::identity::Tests;
+use crate::server::error::HttpError;
 use tokio_postgres::{GenericClient, Transaction};
 use uuid::Uuid;
 
@@ -43,25 +42,18 @@ pub struct Mark {
     id: String,
     pub run_id: i32,
     pub kind: Kind,
-    /// See [`tests_of`].
+    /// See [`Tests::encode`].
     tests: String,
 }
 
-/// Identifies the tests of a report by [`super::allure::Place::test`]. It is the same when the report is imported
-/// again, and also when the tests were run again for that.
-pub fn tests_of(mut tests: Vec<Checksum>) -> String {
-    tests.sort_unstable();
-    hex(digest::digest(&digest::SHA256, tests.as_flattened()).as_ref())
-}
-
 impl Mark {
-    pub fn new(run_id: i32, kind: Kind, tests: String) -> Self {
+    pub fn new(run_id: i32, kind: Kind, tests: &Tests) -> Self {
         let id = Uuid::new_v4().to_string();
         Self {
             id,
             run_id,
             kind,
-            tests,
+            tests: tests.encode(),
         }
     }
 
@@ -126,19 +118,29 @@ impl Mark {
         if self.kind == Kind::New {
             return Ok(None);
         }
-        let repeat = r#"
-            UPDATE public.running_import SET repeated = true WHERE "importId" = (
-                SELECT "importId" FROM public.running_import
-                WHERE "runId" = $1 AND kind = $2 AND tests = $3 AND NOT repeated
-                ORDER BY "statusBefore" IS NULL, "seenAt" LIMIT 1
-            )
-            RETURNING "statusBefore"
+        let find = r#"
+            SELECT "importId"::text, tests, "statusBefore" FROM public.running_import
+            WHERE "runId" = $1 AND kind = $2 AND NOT repeated
+            ORDER BY "statusBefore" IS NULL, "seenAt"
         "#;
         let kind = self.kind.as_str();
-        let repeated = transaction
-            .query_opt(repeat, &[&self.run_id, &kind, &self.tests])
-            .await?;
-        let before = repeated.and_then(|row| row.get(0));
+        let others = transaction.query(find, &[&self.run_id, &kind]).await?;
+        let own = Tests::decode(&self.tests).unwrap_or_default();
+        // To replace more results than the other one is as good. To add more is
+        // another import, whose results do not take the place of the lost ones.
+        let only = self.kind == Kind::Add;
+        let repeated = others
+            .into_iter()
+            .find(|row| Tests::decode(row.get(1)).is_some_and(|lost| own.make_good(&lost, only)));
+        let Some(repeated) = repeated else {
+            return Ok(None);
+        };
+        let repeat = r#"
+            UPDATE public.running_import SET repeated = true WHERE "importId" = $1::text::uuid
+        "#;
+        let id: &str = repeated.get(0);
+        transaction.execute(repeat, &[&id]).await?;
+        let before: Option<String> = repeated.get(2);
         if before.is_some() {
             let forget = format!(
                 r#"DELETE FROM public.running_import WHERE "runId" = $1 AND repeated AND NOT {ALIVE}"#

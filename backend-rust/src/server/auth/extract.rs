@@ -10,13 +10,14 @@ use axum::{
 };
 use std::marker::PhantomData;
 
-/// A request with a session, not with an API key. Every route that gives lasting
-/// access asks for it: a new account, password, role, key or secret, or another
-/// place for the files. Otherwise whoever got hold of a key would keep the access
-/// after its deletion.
+/// A request with a session, not with an API key. Every route whose effect goes on
+/// after the key is deleted asks for it: a new account, password, role, key or
+/// secret, a setting, an address that the server sends to, another place for the
+/// files. So does a read that shows a secret. Otherwise whoever got hold of a key
+/// would keep the access after its deletion.
 ///
 /// Name it after the extractor of the role, so that a user without the role gets
-/// that answer.
+/// that answer. A handler whose answer depends on it takes the `Result`.
 pub struct SessionOnly;
 
 impl FromRequestParts<ServerState> for SessionOnly {

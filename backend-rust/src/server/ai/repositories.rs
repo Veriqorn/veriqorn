@@ -3,8 +3,9 @@
 use super::{
     catalog::{MAX_SOURCE_BYTES, Revision, SourceFile},
     git::Remote,
+    ignored::{self, Ignored},
     project_keys,
-    secrets::{REPOSITORIES, Sealer},
+    secrets::{self, REPOSITORIES, Sealer},
 };
 use crate::server::{auth::project::DEFAULT_PROJECT_ID, error::HttpError, hex, state::ServerState};
 use axum::http::HeaderValue;
@@ -12,7 +13,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::digest::{SHA256, digest};
 use serde_json::{Map, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
@@ -41,7 +42,7 @@ const EXCLUDED: &[&str] = &[
 ];
 const MAX_FILES: usize = 50_000;
 /// Changes when the same files give another index.
-const INDEX_VERSION: &str = "1";
+const INDEX_VERSION: &str = "2";
 
 /// Which files of a repository are indexed.
 #[derive(Clone, Default)]
@@ -64,15 +65,26 @@ impl Filter {
 
     /// Whether to look into the directory.
     pub fn enters(&self, name: &str) -> bool {
-        !EXCLUDED.contains(&name) && !self.excluded.iter().any(|excluded| excluded == name)
+        !EXCLUDED.contains(&name)
+            && !self.excluded.iter().any(|excluded| excluded == name)
+            && !ignored::is_secret_directory(name)
     }
 
-    pub fn takes(&self, name: &str) -> bool {
+    /// Whether a file with this path in the repository is one to index.
+    pub fn takes_path(&self, path: &str) -> bool {
+        let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let mut directories = directory.split('/').filter(|name| !name.is_empty());
+        directories.all(|name| self.enters(name)) && self.takes(directory, name)
+    }
+
+    /// Whether to take a file. The names of its `directory` were checked before.
+    pub fn takes(&self, directory: &str, name: &str) -> bool {
         let extension = match name.rfind('.') {
             Some(position) if position > 0 => name[position..].to_lowercase(),
             _ => return false,
         };
         self.enters(name)
+            && !ignored::is_secret(directory, name)
             && if self.extensions.is_empty() {
                 EXTENSIONS.contains(&extension.as_str())
             } else {
@@ -130,11 +142,6 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("test-suite", "test"),
 ];
 
-/// Whether one of the [`BUILT_IN`] repositories has this id.
-pub fn is_built_in_id(id: &str) -> bool {
-    BUILT_IN.iter().any(|(built_in, _)| *built_in == id)
-}
-
 /// The repositories that the settings name for a project. A list of nothing but
 /// the sources of the platform itself is none, except for the system project.
 ///
@@ -142,6 +149,22 @@ pub fn is_built_in_id(id: &str) -> bool {
 /// itself from the one that the settings page writes. So a later change on the
 /// page has no effect there. Here the setting that was changed last counts.
 pub async fn configured(state: &ServerState, project: &str) -> Result<Vec<Repository>, HttpError> {
+    let sealer = Sealer::new(state);
+    named(state, project, |raw| sealer.reveal(REPOSITORIES, raw)).await
+}
+
+/// The same repositories without their credentials, for who only asks what may be
+/// shown. It does not depend on the encryption key.
+pub async fn known(state: &ServerState, project: &str) -> Result<Vec<Repository>, HttpError> {
+    let entries = |raw: &str| Ok(secrets::without_credentials(REPOSITORIES, raw));
+    named(state, project, entries).await
+}
+
+async fn named(
+    state: &ServerState,
+    project: &str,
+    entries: impl Fn(&str) -> Result<Vec<Map<String, Value>>, HttpError>,
+) -> Result<Vec<Repository>, HttpError> {
     let keys = project_keys(REPOSITORIES, project);
     let rows = state
         .db()
@@ -152,10 +175,9 @@ pub async fn configured(state: &ServerState, project: &str) -> Result<Vec<Reposi
             &[&keys],
         )
         .await?;
-    let sealer = Sealer::new(state);
     let mut built_in = Vec::new();
     for row in rows {
-        let entries = sealer.reveal(REPOSITORIES, row.get(0))?;
+        let entries = entries(row.get(0))?;
         let mut seen = HashSet::new();
         let repositories: Vec<_> = entries
             .iter()
@@ -258,8 +280,22 @@ impl Repository {
         }
     }
 
+    /// Whether a file with this path may be in the index.
+    pub fn takes(&self, path: &str) -> bool {
+        self.filter.takes_path(path)
+    }
+
+    /// Tells whether two remote repositories are the same. All local ones count as
+    /// one, because their files are looked for on the disk.
+    pub fn address(&self) -> String {
+        match &self.source {
+            Source::Local(_) => "local".into(),
+            Source::Remote { url, .. } => hex(digest(&SHA256, url.as_bytes()).as_ref()),
+        }
+    }
+
     /// A digest of what selects the files, without the credentials.
-    fn config(&self) -> String {
+    pub fn config(&self) -> String {
         let (address, branch) = match &self.source {
             Source::Local(path) => (path, None),
             Source::Remote { url, branch, .. } => (url, branch.as_deref()),
@@ -281,12 +317,19 @@ impl Repository {
     ) -> Result<Content, String> {
         let (files, revision) = match &self.source {
             Source::Local(path) => {
-                let root = resolve_local(&state.config.ai.repository_roots, path)
-                    .ok_or("the directory does not exist or is not in LOCAL_REPOSITORY_ROOTS")?;
-                let filter = self.filter.clone();
-                let files = tokio::task::spawn_blocking(move || read_local(&root, &filter));
-                let files = files.await.map_err(|_| "it could not be read")??;
-                (files, None)
+                let local = Local::open(&state.config.ai.repository_roots, path, &self.filter)?;
+                let read = tokio::task::spawn_blocking(move || {
+                    // A change while the files are read must not count as read.
+                    let fingerprint = local.fingerprint();
+                    local.files().map(|files| (files, fingerprint))
+                });
+                let (files, commit) = read.await.map_err(|_| "it could not be read")??;
+                let revision = Revision {
+                    commit,
+                    config: self.config(),
+                    address: self.address(),
+                };
+                (files, Some(revision))
             }
             Source::Remote {
                 url,
@@ -298,6 +341,7 @@ impl Repository {
                 let revision = Revision {
                     commit: head.commit.clone(),
                     config: self.config(),
+                    address: self.address(),
                 };
                 if known == Some(&revision) {
                     return Ok(Content::Unchanged);
@@ -351,13 +395,24 @@ impl Repository {
         Ok(remote.head(state).await.map(|head| head.commit))
     }
 
-    /// The directory of a local repository, or `None` for a remote one.
-    pub fn local(&self) -> Option<(&str, &Filter)> {
+    /// Opens a local repository, or returns `None` for a remote one. It blocks for
+    /// a short time.
+    pub fn local(&self, roots: &[PathBuf]) -> Option<Result<Local, String>> {
         match &self.source {
-            Source::Local(path) => Some((path, &self.filter)),
+            Source::Local(path) => Some(Local::open(roots, path, &self.filter)),
             Source::Remote { .. } => None,
         }
     }
+}
+
+/// The local repositories by their id. `None` is one that cannot be read, so
+/// nobody knows which of its files are still there.
+pub fn locals(repositories: &[Repository], roots: &[PathBuf]) -> HashMap<String, Option<Local>> {
+    let local = |repository: &Repository| {
+        let local = repository.local(roots)?;
+        Some((repository.id.clone(), local.ok()))
+    };
+    repositories.iter().filter_map(local).collect()
 }
 
 fn remote(
@@ -402,99 +457,152 @@ pub fn resolve_local(roots: &[PathBuf], path: &str) -> Option<PathBuf> {
     (allowed && target.is_dir()).then_some(target)
 }
 
-/// Calls `visit` for each file that passes the filter. Links are not followed:
-/// they could lead out of the allowed directories.
-fn walk(
-    root: &Path,
-    filter: &Filter,
-    mut visit: impl FnMut(String, &Path) -> Result<(), String>,
-) -> Result<(), String> {
-    let mut directories = vec![(String::new(), root.to_owned())];
-    while let Some((prefix, directory)) = directories.pop() {
-        let Ok(entries) = fs::read_dir(&directory) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
+/// A local repository whose directory is there.
+pub struct Local {
+    root: PathBuf,
+    filter: Filter,
+    /// The rules of the directories that were looked into, by their path. That is
+    /// empty or has a `/` at the end.
+    ignored: HashMap<String, Ignored>,
+}
+
+impl Local {
+    fn open(roots: &[PathBuf], path: &str, filter: &Filter) -> Result<Self, String> {
+        let root = resolve_local(roots, path)
+            .ok_or("the directory does not exist or is not in LOCAL_REPOSITORY_ROOTS")?;
+        let roots: Vec<_> = roots
+            .iter()
+            .filter_map(|root| root.canonicalize().ok())
+            .collect();
+        let may_read = |path: &Path| roots.iter().any(|root| path.starts_with(root));
+        let ignored = Ignored::above(&root, may_read)?.enter(&root, "")?;
+        Ok(Self {
+            root,
+            filter: filter.clone(),
+            ignored: HashMap::from([(String::new(), ignored)]),
+        })
+    }
+
+    /// Calls `visit` for each file that is to be indexed. Links are not followed:
+    /// they could lead out of the allowed directories.
+    fn walk(
+        &self,
+        mut visit: impl FnMut(String, &Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let rules = self.ignored[""].clone();
+        let mut directories = vec![(String::new(), self.root.clone(), rules)];
+        while let Some((prefix, directory, ignored)) = directories.pop() {
+            let Ok(entries) = fs::read_dir(&directory) else {
                 continue;
             };
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if kind.is_dir() && filter.enters(&name) {
-                directories.push((format!("{prefix}{name}/"), entry.path()));
-            } else if kind.is_file() && filter.takes(&name) {
-                visit(format!("{prefix}{name}"), &entry.path())?;
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let path = format!("{prefix}{name}");
+                if kind.is_dir() && self.filter.enters(&name) && !ignored.ignores(&path, true) {
+                    let path = path + "/";
+                    let inner = ignored.enter(&entry.path(), &path)?;
+                    directories.push((path, entry.path(), inner));
+                } else if kind.is_file()
+                    && self.filter.takes(&prefix, &name)
+                    && !ignored.ignores(&path, false)
+                {
+                    visit(path, &entry.path())?;
+                }
             }
         }
-    }
-    Ok(())
-}
-
-fn read_local(root: &Path, filter: &Filter) -> Result<Vec<(String, String)>, String> {
-    let mut selection = Selection::default();
-    let mut files = Vec::new();
-    walk(root, filter, |path, file| {
-        let size = fs::metadata(file).map_or(0, |metadata| metadata.len());
-        if size < Filter::MAX_FILE_BYTES as u64
-            && let Ok(data) = fs::read(file)
-            && let Some(text) = selection.add(&data)?
-        {
-            files.push((path, text));
-        }
         Ok(())
-    })?;
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(files)
-}
-
-/// The text that a file of a local repository has now, or `None` when there is
-/// none that may be read: it is gone, the filter leaves it out, it is large,
-/// binary, not inside the directory or behind a link. `root` comes from
-/// [`resolve_local`], and `path` is relative to it, with `/`.
-pub fn read_current(root: &Path, filter: &Filter, path: &str) -> Option<String> {
-    let mut file = root.to_owned();
-    let mut parts = path.split('/').peekable();
-    while let Some(part) = parts.next() {
-        let last = parts.peek().is_none();
-        // One plain name: no step may leave the directory.
-        let mut components = Path::new(part).components();
-        let plain = matches!(components.next(), Some(Component::Normal(name)) if name == part);
-        let taken = if last {
-            filter.takes(part)
-        } else {
-            filter.enters(part)
-        };
-        if !plain || components.next().is_some() || !taken {
-            return None;
-        }
-        file.push(part);
-        // A link is neither a file nor a directory here.
-        let kind = fs::symlink_metadata(&file).ok()?.file_type();
-        let expected = if last { kind.is_file() } else { kind.is_dir() };
-        if !expected {
-            return None;
-        }
     }
-    let limit = Filter::MAX_FILE_BYTES;
-    let mut data = Vec::new();
-    let opened = fs::File::open(&file).ok()?;
-    opened.take(limit as u64).read_to_end(&mut data).ok()?;
-    let text = !data.is_empty() && data.len() < limit && !data.contains(&0);
-    text.then(|| String::from_utf8_lossy(&data).into_owned())
-}
 
-/// The names, sizes and times of the files of a local repository. The same
-/// value means that nothing has changed.
-pub fn fingerprint(root: &Path, filter: &Filter) -> String {
-    let mut files = Vec::new();
-    let _ = walk(root, filter, |path, file| {
-        if let Ok(metadata) = fs::metadata(file) {
-            let changed = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            files.push((path, metadata.len(), changed));
+    fn files(&self) -> Result<Vec<(String, String)>, String> {
+        let mut selection = Selection::default();
+        let mut files = Vec::new();
+        self.walk(|path, file| {
+            let size = fs::metadata(file).map_or(0, |metadata| metadata.len());
+            if size < Filter::MAX_FILE_BYTES as u64
+                && let Ok(data) = fs::read(file)
+                && let Some(text) = selection.add(&data)?
+            {
+                files.push((path, text));
+            }
+            Ok(())
+        })?;
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(files)
+    }
+
+    /// The names, sizes and times of the files. The same value means that nothing
+    /// has changed.
+    pub fn fingerprint(&self) -> String {
+        let mut files = Vec::new();
+        let _ = self.walk(|path, file| {
+            if let Ok(metadata) = fs::metadata(file) {
+                let changed = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                files.push((path, metadata.len(), changed));
+            }
+            Ok(())
+        });
+        files.sort();
+        hex(digest(&SHA256, format!("{files:?}").as_bytes()).as_ref())
+    }
+
+    /// The place of a file that would be indexed now. There is none when it is
+    /// gone, ignored, left out by the filter, not inside the directory or behind a
+    /// link. `path` is relative to the directory, with `/`.
+    fn find(&mut self, path: &str) -> Option<PathBuf> {
+        let mut file = self.root.clone();
+        let mut prefix = String::new();
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            let last = parts.peek().is_none();
+            // One plain name: no step may leave the directory.
+            let mut components = Path::new(part).components();
+            let plain = matches!(components.next(), Some(Component::Normal(name)) if name == part);
+            let taken = if last {
+                self.filter.takes(&prefix, part)
+            } else {
+                self.filter.enters(part)
+            };
+            if !plain || components.next().is_some() || !taken {
+                return None;
+            }
+            file.push(part);
+            // A link is neither a file nor a directory here.
+            let kind = fs::symlink_metadata(&file).ok()?.file_type();
+            let expected = if last { kind.is_file() } else { kind.is_dir() };
+            let ignored = &self.ignored[&prefix];
+            prefix.push_str(part);
+            if !expected || ignored.ignores(&prefix, !last) {
+                return None;
+            }
+            if !last {
+                prefix.push('/');
+                if !self.ignored.contains_key(&prefix) {
+                    let inner = ignored.enter(&file, &prefix).ok()?;
+                    self.ignored.insert(prefix.clone(), inner);
+                }
+            }
         }
-        Ok(())
-    });
-    files.sort();
-    hex(digest(&SHA256, format!("{files:?}").as_bytes()).as_ref())
+        Some(file)
+    }
+
+    /// Whether the file is still one to index, also when its text has changed.
+    pub fn has(&mut self, path: &str) -> bool {
+        let file = self.find(path).and_then(|file| fs::metadata(file).ok());
+        file.is_some_and(|file| (1..Filter::MAX_FILE_BYTES as u64).contains(&file.len()))
+    }
+
+    /// The text that a file has now, or `None` when there is none to index.
+    pub fn read(&mut self, path: &str) -> Option<String> {
+        let limit = Filter::MAX_FILE_BYTES;
+        let mut data = Vec::new();
+        let opened = fs::File::open(self.find(path)?).ok()?;
+        opened.take(limit as u64).read_to_end(&mut data).ok()?;
+        let text = !data.is_empty() && data.len() < limit && !data.contains(&0);
+        text.then(|| String::from_utf8_lossy(&data).into_owned())
+    }
 }
 
 #[cfg(test)]
@@ -518,7 +626,8 @@ mod tests {
             ("src/binary.rs", "a\0b"),
             ("node_modules/c.js", "c"),
             ("generated/d.rs", "d"),
-            (".env.json", "e"),
+            (".eslintrc.json", "e"),
+            (".env.json", "secret"),
         ] {
             directory.write(path, content);
         }
@@ -533,18 +642,18 @@ mod tests {
             "id": "app", "localPath": root, "excludeDirs": ["generated"]
         }))
         .unwrap();
-        let (path, filter) = repository.local().unwrap();
-        let files = read_local(Path::new(path), filter).unwrap();
-        let paths: Vec<_> = files.iter().map(|(path, _)| path.as_str()).collect();
-        assert_eq!(paths, [".env.json", "src/a.rs", "src/deep/b.TS"]);
-
-        let before = fingerprint(directory.path(), filter);
-        directory.write("generated/e.rs", "e");
-        assert_eq!(fingerprint(directory.path(), filter), before);
-        directory.write("src/a.rs", "fn changed() {}");
-        assert_ne!(fingerprint(directory.path(), filter), before);
-
         let roots = [directory.path().to_owned()];
+        let local = repository.local(&roots).unwrap().unwrap();
+        let files = local.files().unwrap();
+        let paths: Vec<_> = files.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(paths, [".eslintrc.json", "src/a.rs", "src/deep/b.TS"]);
+
+        let before = local.fingerprint();
+        directory.write("generated/e.rs", "e");
+        assert_eq!(local.fingerprint(), before);
+        directory.write("src/a.rs", "fn changed() {}");
+        assert_ne!(local.fingerprint(), before);
+
         let resolve = |path: &str| resolve_local(&roots, path).is_some();
         assert!(resolve(&root) && resolve(&format!("{root}/src")));
         assert!(!resolve(&format!("{root}/..")) && !resolve(&format!("{root}/src/a.rs")));
@@ -563,8 +672,11 @@ mod tests {
             std::os::unix::fs::symlink(directory.path().join(target), directory.path().join(link))
                 .unwrap();
         }
-        let filter = Filter::default();
-        let read = |path: &str| read_current(directory.path(), &filter, path);
+        let roots = [directory.path().to_owned()];
+        let path = directory.path().to_str().unwrap();
+        let mut local = Local::open(&roots, path, &Filter::default()).unwrap();
+        assert!(local.has("src/a.rs"));
+        let mut read = |path: &str| local.read(path);
         assert_eq!(read("src/a.rs").as_deref(), Some("fn a() {}"));
         let outside = directory.path().parent().unwrap().join("outside.rs");
         for path in [

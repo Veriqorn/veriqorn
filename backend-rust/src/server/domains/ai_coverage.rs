@@ -142,7 +142,7 @@ async fn rebuild(
         files: 0,
         units: Vec::new(),
     };
-    if with_sources && let Some(catalog) = catalog::load(&state, project).await? {
+    if with_sources && let Some(catalog) = catalog::present(&state, project).await? {
         let scan = tokio::task::spawn_blocking(move || units::indexed_tests(&catalog.files));
         indexed = scan.await.map_err(HttpError::internal)?;
     }

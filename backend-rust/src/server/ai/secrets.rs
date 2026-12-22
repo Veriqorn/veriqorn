@@ -106,6 +106,19 @@ pub fn hide(setting: &str, raw: &str) -> Value {
     value
 }
 
+/// The entries of a stored setting without their credentials. Those need not be
+/// readable.
+pub fn without_credentials(setting: &str, raw: &str) -> Vec<Entry> {
+    let mut value = hide(setting, raw);
+    let entries = entries(setting, &mut value).unwrap_or_default().into_iter();
+    entries
+        .filter_map(|entry| match entry.take() {
+            Value::Object(entry) => Some(entry),
+            _ => None,
+        })
+        .collect()
+}
+
 pub struct Sealer(Option<LessSafeKey>);
 
 impl Sealer {

@@ -452,9 +452,11 @@ mod tests {
         for path in ["/api/v1/me", &members, "/api/v1/system/storage"] {
             server.data("GET", path, &of_admin, Value::Null).await;
         }
-        let logo = json!({"value": "data:image/png;base64,AA=="});
-        let path = "/api/v1/settings/branding/logo";
-        server.data("PUT", path, &of_admin, logo).await;
+        let logo = "/api/v1/settings/branding/logo";
+        server.data("GET", logo, &of_admin, Value::Null).await;
+        let run = json!({"name": "Nightly"});
+        let runs = "/api/v1/projects/default/runs";
+        server.data("POST", runs, &of_admin, run).await;
         // Who may not do it at all learns only that.
         let refused = server.refusal("GET", USERS, &of_user, Value::Null).await;
         assert_eq!(refused, "403 ADMIN_REQUIRED");

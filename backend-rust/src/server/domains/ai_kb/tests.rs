@@ -53,6 +53,15 @@ async fn index(state: &ServerState, project: &str, files: &[(&str, &str)]) {
             })
             .collect(),
     };
+    // An index counts only with its repository.
+    let repositories = json!([{"id": "app", "url": "https://git.example.test/app"}]);
+    let sql = "INSERT INTO public.settings (key, value) VALUES ($1, $2)
+               ON CONFLICT (key) DO NOTHING";
+    let key = format!("aiAnalysisRepositories:{project}");
+    let db = state.db().await.unwrap();
+    db.execute(sql, &[&key, &repositories.to_string()])
+        .await
+        .unwrap();
     let revisions = BTreeMap::new();
     catalog::publish(state, project, catalog, revisions, None)
         .await

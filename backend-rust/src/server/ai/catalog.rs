@@ -5,15 +5,14 @@
 //! chunks that overlap, and `aiAnalysisIndexCatalog:<project>` a summary. In
 //! memory the chunks are whole files again.
 
-use super::{jobs, project_keys, repositories, write_setting};
+use super::{
+    jobs, project_keys,
+    repositories::{self, Repository},
+    write_setting,
+};
 use crate::{
     index_tokens::tokenize,
-    server::{
-        auth::project::{self, DEFAULT_PROJECT_ID},
-        error::HttpError,
-        state::ServerState,
-        timestamps::now,
-    },
+    server::{auth::project, error::HttpError, state::ServerState, timestamps::now},
 };
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -24,6 +23,7 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::Mutex;
+use tokio_postgres::GenericClient;
 
 const FULL: &str = "aiAnalysisIndexCatalogFull";
 const SUMMARY: &str = "aiAnalysisIndexCatalog";
@@ -33,6 +33,8 @@ pub const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 /// A stored index has the text twice: as it is and as words.
 const MAX_STORED_BYTES: i32 = 256 * 1024 * 1024;
 const MAX_CACHED: usize = 4;
+/// The repository of a chunk that names none.
+const UNNAMED: &str = "default";
 
 /// Chunks are counted in UTF-16 units, like the strings of JavaScript.
 const CHUNK_UNITS: usize = 1600;
@@ -56,9 +58,13 @@ pub struct Catalog {
 /// What the index was built from, to skip a repository without changes.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Revision {
+    /// For a local repository its fingerprint.
     pub commit: String,
     /// A digest of the configuration that selects the files.
     pub config: String,
+    /// See [`Repository::address`].
+    #[serde(default)]
+    pub address: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -148,7 +154,7 @@ impl Catalog {
         let mut lengths = Vec::new();
         let mut positions = HashMap::new();
         for chunk in stored.chunks {
-            let repository = chunk.repository_id.unwrap_or_else(|| "default".into());
+            let repository = chunk.repository_id.unwrap_or_else(|| UNNAMED.into());
             let key = (repository, chunk.file_path);
             let position = *positions
                 .entry(key)
@@ -173,6 +179,24 @@ impl Catalog {
             repository_ids: stored.repository_ids,
             files,
         })
+    }
+
+    /// Only the files that these repositories select.
+    fn selected(mut self, repositories: &[Repository]) -> Self {
+        let find = |id: &str| repositories.iter().find(|repository| repository.id == id);
+        // Without a name a file can only be from the one repository of the index.
+        if let [only] = self.repository_ids.as_slice() {
+            for file in &mut self.files {
+                if file.repository == UNNAMED {
+                    file.repository.clone_from(only);
+                }
+            }
+        }
+        self.repository_ids.retain(|id| find(id).is_some());
+        self.files.retain(|file| {
+            find(&file.repository).is_some_and(|repository| repository.takes(&file.path))
+        });
+        self
     }
 
     /// The value of the full setting. Bun and its sidecar demand every field.
@@ -232,48 +256,101 @@ struct Cached {
     project: String,
     /// The key and the version of the row.
     version: (String, String),
+    /// The settings that have selected the files.
+    settings: String,
     catalog: Arc<Catalog>,
 }
 
 /// The index of a project, or `None` when it has none or it cannot be read. A
-/// new index job builds it again. An index [of the platform](of_the_platform)
-/// is none.
+/// new index job builds it again.
+///
+/// The settings can have changed since it was built. So this leaves out the files
+/// of a repository that they do not name any more, and those that they exclude.
 pub async fn load(state: &ServerState, project: &str) -> Result<Option<Arc<Catalog>>, HttpError> {
-    let Some(catalog) = read(state, project).await? else {
-        return Ok(None);
-    };
-    let foreign = of_the_platform(state, project, &catalog.repository_ids).await?;
-    Ok((!foreign).then_some(catalog))
+    let index = with_repositories(state, project).await?;
+    Ok(index.map(|(catalog, _)| catalog))
 }
 
-/// Whether an index of another project than the system project was built from the
-/// sources of the platform itself, which Bun named for a project without
-/// repositories. Those are not sources of the project. The index stays in the
-/// database until an index job replaces it.
-pub async fn of_the_platform(
+/// Like [`load`], but also without the files of local repositories that are gone or
+/// ignored now. It looks at every file on the disk.
+pub async fn present(
     state: &ServerState,
     project: &str,
-    repository_ids: &[String],
-) -> Result<bool, HttpError> {
-    let may_be = !repository_ids.is_empty()
-        && repository_ids
-            .iter()
-            .all(|id| repositories::is_built_in_id(id));
-    if !may_be || project == DEFAULT_PROJECT_ID {
-        return Ok(false);
-    }
-    // The project may have repositories of its own with these names.
-    let own = repositories::configured(state, project).await?;
-    Ok(!own
-        .iter()
-        .any(|repository| repository_ids.contains(&repository.id)))
+) -> Result<Option<Arc<Catalog>>, HttpError> {
+    let Some((catalog, repositories)) = with_repositories(state, project).await? else {
+        return Ok(None);
+    };
+    let roots = state.config.ai.repository_roots.clone();
+    let present = tokio::task::spawn_blocking(move || {
+        let mut locals = repositories::locals(&repositories, &roots);
+        let mut is_there = |file: &SourceFile| match locals.get_mut(&file.repository) {
+            Some(Some(local)) => local.has(&file.path),
+            Some(None) => false,
+            None => true,
+        };
+        let there: Vec<bool> = catalog.files.iter().map(&mut is_there).collect();
+        if !there.contains(&false) {
+            return catalog;
+        }
+        let files = catalog.files.iter().zip(there);
+        Arc::new(Catalog {
+            generated_at: catalog.generated_at.clone(),
+            repository_ids: catalog.repository_ids.clone(),
+            files: files
+                .filter(|(_, there)| *there)
+                .map(|(file, _)| file.clone())
+                .collect(),
+        })
+    });
+    present.await.map(Some).map_err(HttpError::internal)
 }
 
-async fn read(state: &ServerState, project: &str) -> Result<Option<Arc<Catalog>>, HttpError> {
-    let keys = project_keys(FULL, project);
+/// The index of [`load`] and the repositories that its files are from.
+pub async fn with_repositories(
+    state: &ServerState,
+    project: &str,
+) -> Result<Option<(Arc<Catalog>, Arc<Vec<Repository>>)>, HttpError> {
+    let mut repositories = repositories::known(state, project).await?;
+    if repositories.is_empty() {
+        return Ok(None);
+    }
+    let summary = summary(&**state.db().await?, project).await?;
+    let revisions = summary.unwrap_or_default().revisions;
+    // Another repository can have taken the name since.
+    repositories.retain(|repository| {
+        let indexed = revisions
+            .get(&repository.id)
+            .map(|revision| &revision.address);
+        indexed.is_none_or(|address| address.is_empty() || *address == repository.address())
+    });
+    let settings = repositories
+        .iter()
+        .map(|repository| format!("{:?} {}\n", repository.id, repository.config()))
+        .collect();
+    let repositories = Arc::new(repositories);
+    let catalog = read(state, project, repositories.clone(), settings).await?;
+    Ok(catalog
+        .filter(|catalog| !catalog.repository_ids.is_empty())
+        .map(|catalog| (catalog, repositories)))
+}
+
+/// The whole index as it was built, for the next index job.
+pub async fn stored(state: &ServerState, project: &str) -> Result<Option<Catalog>, HttpError> {
     // One index is read at a time, because it takes a lot of memory.
-    let mut cache = state.ai.catalogs.0.lock().await;
+    let _cache = state.ai.catalogs.0.lock().await;
     let db = state.db().await?;
+    let Some((key, _)) = newest(&**db, project).await? else {
+        return Ok(None);
+    };
+    Ok(fetch(&**db, &key).await?.map(|(catalog, _)| catalog))
+}
+
+/// The key and the version of the row that holds the index.
+async fn newest(
+    db: &impl GenericClient,
+    project: &str,
+) -> Result<Option<(String, String)>, HttpError> {
+    let keys = project_keys(FULL, project);
     let row = db
         .query_opt(
             "SELECT key::text, xmin::text, octet_length(value) FROM public.settings
@@ -282,53 +359,70 @@ async fn read(state: &ServerState, project: &str) -> Result<Option<Arc<Catalog>>
         )
         .await?;
     let Some(row) = row else { return Ok(None) };
-    let version: (String, String) = (row.get(0), row.get(1));
+    if row.get::<_, i32>(2) > MAX_STORED_BYTES {
+        return Err(too_large());
+    }
+    Ok(Some((row.get(0), row.get(1))))
+}
+
+/// The index in a row and the version of that. The row may have changed since
+/// [`newest`].
+async fn fetch(db: &impl GenericClient, key: &str) -> Result<Option<(Catalog, String)>, HttpError> {
+    let sql = "SELECT value, xmin::text FROM public.settings WHERE key = $1";
+    let Some(row) = db.query_opt(sql, &[&key]).await? else {
+        return Ok(None);
+    };
+    let raw: String = row.get(0);
+    let parsed = tokio::task::spawn_blocking(move || Catalog::parse(&raw));
+    let parsed = parsed.await.map_err(HttpError::internal)?;
+    Ok(parsed.map(|catalog| (catalog, row.get(1))))
+}
+
+async fn read(
+    state: &ServerState,
+    project: &str,
+    repositories: Arc<Vec<Repository>>,
+    settings: String,
+) -> Result<Option<Arc<Catalog>>, HttpError> {
+    let mut cache = state.ai.catalogs.0.lock().await;
+    let db = state.db().await?;
+    let Some(version) = newest(&**db, project).await? else {
+        return Ok(None);
+    };
     let position = cache.iter().position(|entry| entry.project == project);
     if let Some(entry) = position.map(|position| cache.remove(position))
         && entry.version == version
+        && entry.settings == settings
     {
         let catalog = entry.catalog.clone();
         cache.push(entry);
         return Ok(Some(catalog));
     }
-    if row.get::<_, i32>(2) > MAX_STORED_BYTES {
-        return Err(too_large());
-    }
-    // The row may have changed since. The version read with the value counts.
-    let row = db
-        .query_opt(
-            "SELECT value, xmin::text FROM public.settings WHERE key = $1",
-            &[&version.0],
-        )
-        .await?;
-    drop(db);
-    let Some(row) = row else { return Ok(None) };
-    let raw: String = row.get(0);
-    let parsed = tokio::task::spawn_blocking(move || Catalog::parse(&raw))
-        .await
-        .map_err(HttpError::internal)?;
-    let Some(catalog) = parsed.map(Arc::new) else {
+    let Some((catalog, row)) = fetch(&**db, &version.0).await? else {
         return Ok(None);
     };
+    drop(db);
+    let selected = tokio::task::spawn_blocking(move || catalog.selected(&repositories));
+    let catalog = Arc::new(selected.await.map_err(HttpError::internal)?);
     if cache.len() >= MAX_CACHED {
         cache.remove(0);
     }
     cache.push(Cached {
         project: project.to_owned(),
-        version: (version.0, row.get(1)),
+        version: (version.0, row),
+        settings,
         catalog: catalog.clone(),
     });
     Ok(Some(catalog))
 }
 
 /// The small setting next to the index. An unreadable one counts as none.
-pub async fn summary(state: &ServerState, project: &str) -> Result<Option<Summary>, HttpError> {
-    for key in project_keys(SUMMARY, project) {
-        if let Some(raw) = super::read_setting(state, &key).await? {
-            return Ok(serde_json::from_str(&raw).ok());
-        }
-    }
-    Ok(None)
+pub async fn summary(db: &impl GenericClient, project: &str) -> Result<Option<Summary>, HttpError> {
+    let keys = project_keys(SUMMARY, project);
+    let sql = "SELECT value FROM public.settings
+               WHERE key = ANY($1) ORDER BY array_position($1, key::text) LIMIT 1";
+    let row = db.query_opt(sql, &[&keys]).await?;
+    Ok(row.and_then(|row| serde_json::from_str(row.get(0)).ok()))
 }
 
 /// Replaces the index of an active project. Returns the number of chunks.

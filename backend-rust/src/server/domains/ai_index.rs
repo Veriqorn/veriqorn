@@ -193,6 +193,7 @@ async fn read_config(_: AdminUser, State(state): State<ServerState>) -> Result<R
 
 async fn write_config(
     AdminUser(admin): AdminUser,
+    _: SessionOnly,
     State(state): State<ServerState>,
     JsonBody(body): JsonBody,
 ) -> Result<Reply, HttpError> {
@@ -230,7 +231,7 @@ async fn status(_: AdminUser, State(state): State<ServerState>) -> Result<Reply,
     if !commits.is_object() {
         commits = json!({});
     }
-    if let Some(summary) = catalog::summary(&state, DEFAULT_PROJECT_ID).await? {
+    if let Some(summary) = catalog::summary(&**state.db().await?, DEFAULT_PROJECT_ID).await? {
         for (id, revision) in summary.revisions {
             commits[id] = revision.commit.into();
         }
@@ -357,6 +358,103 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "needs PostgreSQL, see server/testing.rs"]
+    async fn ignored_files_and_files_with_secrets_are_not_indexed() {
+        let app = Directory::new();
+        for (path, content) in [
+            (
+                ".gitignore",
+                "secrets.json\nconfig/local.yml\n.env.yml\n/generated/\n*.tmp.ts\n!keep.tmp.ts\n",
+            ),
+            ("secrets.json", "{\"key\": \"synthetic\"}"),
+            ("config/local.yml", "password: synthetic"),
+            ("config/app.yml", "port: 1"),
+            (".env.yml", "KEY: synthetic"),
+            ("generated/a.ts", "generated"),
+            ("src/generated/b.ts", "kept"),
+            ("src/a.tmp.ts", "ignored"),
+            ("src/keep.tmp.ts", "kept"),
+            ("web/.gitignore", "local.ts\n"),
+            ("web/local.ts", "ignored"),
+            ("src/local.ts", "kept"),
+            // Not in any .gitignore.
+            ("deploy/credentials.json", "{\"key\": \"synthetic\"}"),
+            ("deploy/.env.production.json", "{\"key\": \"synthetic\"}"),
+            ("deploy/secrets/db.yaml", "password: synthetic"),
+            ("src/secrets.ts", "export function readSecret() {}"),
+        ] {
+            app.write(path, content);
+        }
+        let ai = AiServer::start(&[], &[&app]).await;
+        let job = ai.index("default", &[("app", &app)]).await;
+        assert_eq!(job["status"], "completed", "{job}");
+        assert_eq!(
+            ai.get(CATALOG).await["files"],
+            json!([
+                "config/app.yml",
+                "src/generated/b.ts",
+                "src/keep.tmp.ts",
+                "src/local.ts",
+                "src/secrets.ts",
+            ])
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL, see server/testing.rs"]
+    async fn what_is_gone_or_excluded_is_not_found_before_the_next_job() {
+        for engine in ["", "legacy"] {
+            let (app, lib) = (Directory::new(), Directory::new());
+            app.write("src/a.ts", "export const sharedMarker = 1;\n");
+            app.write("src/deleted.ts", "export const sharedMarker = 2;\n");
+            app.write("old/b.ts", "export const sharedMarker = 3;\n");
+            app.write("src/ignored.ts", "export const sharedMarker = 4;\n");
+            lib.write("src/lib.ts", "export const sharedMarker = 5;\n");
+            let environment = [("VERIQORN_AI_SEARCH_ENGINE", engine)];
+            let ai = AiServer::start_with(&[], &[&app, &lib], &environment).await;
+            let both = [("app", &app), ("lib", &lib)];
+            assert_eq!(ai.index("default", &both).await["catalogChunks"], 5);
+
+            let found = async || {
+                let query = Query {
+                    text: "sharedMarker".into(),
+                    ..Query::default()
+                };
+                let found = search::search(&ai.server.state, "default", query).await;
+                let items = found.unwrap().items.into_iter();
+                let mut paths: Vec<_> = items.map(|item| item.path).collect();
+                paths.sort();
+                let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "list_indexed_files", "arguments": {}}});
+                let list = ai.post("/api/v1/mcp/messages", list).await;
+                let list = list["result"]["content"][0]["text"].as_str().unwrap();
+                let listed: Vec<_> = list.lines().skip(1).collect();
+                assert_eq!(listed, paths, "{engine}");
+                paths
+            };
+            assert_eq!(found().await.len(), 5);
+            std::fs::remove_file(app.path().join("src/deleted.ts")).unwrap();
+            app.write(".gitignore", "ignored.ts\n");
+            assert_eq!(
+                found().await,
+                ["old/b.ts", "src/a.ts", "src/lib.ts"],
+                "{engine}"
+            );
+
+            let entry = |id: &str, directory: &Directory| json!({"id": id, "localPath": directory.path(), "excludeDirs": ["old"]});
+            let entries = json!([entry("app", &app), entry("lib", &lib)]);
+            ai.save("aiAnalysisRepositories", entries).await;
+            assert_eq!(found().await, ["src/a.ts", "src/lib.ts"], "{engine}");
+            ai.save("aiAnalysisRepositories", json!([entry("app", &app)]))
+                .await;
+            assert_eq!(found().await, ["src/a.ts"], "{engine}");
+            assert_eq!(ai.get(CATALOG).await["repositoryIds"], json!(["app"]));
+            ai.save("aiAnalysisRepositories", json!([])).await;
+            assert!(found().await.is_empty(), "{engine}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL, see server/testing.rs"]
     async fn the_sources_of_the_platform_are_not_those_of_another_project() {
         let app = Directory::new();
         app.write("test/own.spec.ts", "const platformMarker = 'own';\n");
@@ -391,9 +489,14 @@ mod tests {
             found.unwrap().items.len()
         };
 
-        // The system project may mean the platform itself.
-        assert_eq!(search("default").await, 1);
-        assert_eq!(search(&shop).await, 0);
+        // The system project may mean the platform itself. But this server does not
+        // have those sources, so nobody knows which of them are still there.
+        let paths = async |project: &str| {
+            let index = catalog::load(&ai.server.state, project).await.unwrap();
+            index.map_or(0, |index| index.paths().len())
+        };
+        assert_eq!((paths("default").await, paths(&shop).await), (1, 0));
+        assert_eq!((search("default").await, search(&shop).await), (0, 0));
         let inventory = format!("/api/v1/projects/{shop}/test-coverage/inventory-jobs");
         let built = ai.post(&inventory, Value::Null).await;
         assert_eq!(built["indexedTestFiles"], 0);
@@ -555,6 +658,12 @@ mod tests {
         let job = status["queueStatus"]["latestJob"]["id"].as_str().unwrap();
         assert_eq!(status["watchStatus"]["lastRunJobId"], job);
         assert_eq!(ai.finished(job).await["catalogChunks"], 2);
+        // The next poll counts from the last job. The database has its own clock.
+        assert_eq!(tick(14).await, 2);
+        ai.execute(
+            r#"UPDATE public.index_job SET "createdAt" = "createdAt" - interval '11 minutes'"#,
+        )
+        .await;
         assert_eq!(tick(17).await, 3);
         let config = json!({"enabled": false});
         let saved = ai.server.data("PUT", CONFIG, &ai.admin, config).await;

@@ -3,8 +3,9 @@
 //! talks to the configured model.
 //!
 //! * [`secrets`] encrypts the credentials in the AI settings and hides them;
-//! * [`repositories`] and [`git`] read the sources, [`catalog`] stores the
-//!   index, [`jobs`] builds it and [`auto_index`] decides when;
+//! * [`repositories`] and [`git`] read the sources without what [`ignored`] names,
+//!   [`catalog`] stores the index, [`jobs`] builds it and [`auto_index`] decides
+//!   when;
 //! * [`search`] finds evidence in the index;
 //! * [`connectors`] asks Sentry, Kibana and Grafana.
 //!
@@ -14,6 +15,7 @@ pub mod auto_index;
 pub mod catalog;
 pub mod connectors;
 pub mod git;
+mod ignored;
 pub mod jobs;
 mod phrase;
 pub mod repositories;

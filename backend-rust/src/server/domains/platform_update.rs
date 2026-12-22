@@ -2,7 +2,7 @@
 //! agent downloads and installs releases.
 
 use crate::server::{
-    auth::AdminUser,
+    auth::{AdminUser, SessionOnly},
     config::UpdateAgent,
     error::HttpError,
     http::{Reply, ok},
@@ -87,6 +87,7 @@ async fn status(_: AdminUser, State(state): State<ServerState>) -> Result<Reply,
 
 async fn request_job(
     AdminUser(actor): AdminUser,
+    _: SessionOnly,
     State(state): State<ServerState>,
 ) -> Result<Reply, HttpError> {
     let agent = state.config.update_agent.as_ref().ok_or_else(|| {

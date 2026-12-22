@@ -524,7 +524,7 @@ impl Pack {
                     // Links and submodules have other modes. A file that the
                     // server left out is too large.
                     b"100644" | b"100755" | b"100664"
-                        if filter.takes(&name) && !skipped.contains(&id) =>
+                        if filter.takes(&prefix, &name) && !skipped.contains(&id) =>
                     {
                         if let Ok(data) = self.object(&id, Kind::Blob) {
                             match selection.add(data)? {

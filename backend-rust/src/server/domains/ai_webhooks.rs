@@ -39,7 +39,7 @@ const PROVIDERS: [(&str, &str, &str); 5] = [
     ),
     ("generic", "/api/v1/webhooks/generic", "/webhooks/generic"),
 ];
-pub(super) const SECRETS: &str = "webhookSecrets";
+const SECRETS: &str = "webhookSecrets";
 /// The largest payload that GitHub sends.
 const MAX_BODY: usize = 25 * 1024 * 1024;
 

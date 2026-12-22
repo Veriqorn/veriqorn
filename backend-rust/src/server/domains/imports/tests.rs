@@ -559,7 +559,11 @@ impl Shop {
                 .unwrap(),
             _ => "t100".to_owned(),
         };
-        let results = results(&last);
+        self.crash_with(target, results(&last)).await;
+    }
+
+    /// [`Self::crash`] with these results. One of them has the number that waits.
+    async fn crash_with(&self, target: Target, results: Vec<(String, String)>) {
         let files: Vec<File<'_>> = results
             .iter()
             .map(|(name, result)| File::new(name, result.as_bytes()))
@@ -739,7 +743,7 @@ async fn an_import_of_a_stopped_server_fails_its_run() {
         .import(&upload().file("a-result.json", test("A")))
         .await;
     let id = id_of(&import);
-    let mark = Mark::new(id as i32, Kind::New, String::new());
+    let mark = Mark::new(id as i32, Kind::New, &super::identity::Tests::default());
     give_up(&shop.server.state, &shop.project, &mark)
         .await
         .unwrap();
@@ -876,6 +880,134 @@ async fn an_interrupted_import_can_be_repeated_at_once() {
         let run = shop.get(&format!("/{id}")).await;
         assert_eq!(run["status"], "completed", "{field}");
         assert_eq!(shop.count("running_import").await, 0);
+    }
+}
+
+/// A result of the test `flaky` with these parameters, given as name and value.
+fn flaky(file: &str, parameters: &[(&str, &str)]) -> (String, String) {
+    let parameters: Vec<_> = parameters
+        .iter()
+        .map(|(name, value)| json!({"name": name, "value": value}))
+        .collect();
+    let result = json!({
+        "name": "flaky", "status": "passed", "parameters": parameters,
+        "labels": [{"name": "suite", "value": "Shop"}],
+    });
+    (format!("{file}-result.json"), result.to_string())
+}
+
+/// What a client sends again is seldom the same: a flaky test runs once more or
+/// once less, and some parameters are always new. But a report that lacks a test
+/// does not make good for the first one.
+#[tokio::test]
+#[ignore = "needs PostgreSQL, see server/testing.rs"]
+async fn a_repeated_import_is_known_by_its_tests() {
+    const NEW: &[&str] = &[
+        "2026-01-02T03:04:05.678Z",
+        "2026-01-02T03:09:41.002Z",
+        "2026-01-02T03:09:42.117Z",
+    ];
+    type Runs<'a> = &'a [&'a [(&'a str, &'a str)]];
+    let cases: &[(&str, Runs<'_>, Runs<'_>, bool)] = &[
+        ("one more retry", &[&[]], &[&[], &[]], true),
+        ("one retry less", &[&[], &[]], &[&[]], true),
+        (
+            "a time that is always new",
+            &[&[("started", NEW[0])]],
+            &[&[("started", NEW[1])]],
+            true,
+        ),
+        (
+            "both",
+            &[&[("browser", "firefox"), ("started", NEW[0])]],
+            &[
+                &[("browser", "firefox"), ("started", NEW[1])],
+                &[("browser", "firefox"), ("started", NEW[2])],
+            ],
+            true,
+        ),
+        (
+            "a small number that is always new",
+            &[&[("seed", "7")]],
+            &[&[("seed", "12")]],
+            true,
+        ),
+        ("the test is missing", &[&[]], &[], false),
+        (
+            "a case of the test is missing",
+            &[&[("user", "guest")], &[("user", "admin")]],
+            &[&[("user", "guest")]],
+            false,
+        ),
+        (
+            "a case with a new time is missing",
+            &[
+                &[("user", "guest"), ("started", NEW[0])],
+                &[("user", "admin"), ("started", NEW[0])],
+            ],
+            &[&[("user", "guest"), ("started", NEW[1])]],
+            false,
+        ),
+        (
+            "a date is a case here",
+            &[&[("date", "2026-01-01")], &[("date", "2026-02-01")]],
+            &[&[("date", "2026-01-01")]],
+            false,
+        ),
+        (
+            "another browser",
+            &[&[("browser", "chromium")]],
+            &[&[("browser", "firefox")]],
+            false,
+        ),
+        (
+            "another version of the runtime",
+            &[&[("node", "18")]],
+            &[&[("node", "20")]],
+            false,
+        ),
+    ];
+    let shop = Shop::open(&[]).await;
+    shop.claim_number("9").await;
+    for (field, replaces) in [("testRunId", false), ("parentRunId", true)] {
+        for (case, first, second, is_repeat) in cases {
+            let report = |runs: Runs<'_>| {
+                let last = if replaces {
+                    let names = (0..=100).map(|n| format!("t{n:03}"));
+                    let last = names.max_by_key(|name| super::allure::checksum(name));
+                    last.unwrap()
+                } else {
+                    "t100".to_owned()
+                };
+                let runs = runs.iter().enumerate();
+                let mut report: Vec<_> = runs
+                    .map(|(n, parameters)| flaky(&format!("flaky-{n}"), parameters))
+                    .collect();
+                report.extend(results(&last));
+                report
+            };
+            // The old results of both kinds are there, as after a run with all of
+            // them. Without any, a replacement replaces less.
+            let old = [report(first), report(second)].concat().into_iter();
+            let old = old.enumerate().fold(upload(), |form, (n, (name, result))| {
+                form.file(&format!("{n}-{name}"), result)
+            });
+            let id = id_of(&shop.import(&old).await);
+            let target = if replaces {
+                Target::Replace(id as i32)
+            } else {
+                Target::Add(id as i32)
+            };
+            shop.crash_with(target, report(first)).await;
+            shop.later().await;
+            let status = shop.get(&format!("/{id}")).await["status"].clone();
+            assert_eq!(status, "failed", "{field}: {case}");
+            let again = report(second).into_iter();
+            let again = again.fold(upload(), |form, (name, result)| form.file(&name, result));
+            let import = shop.import(&again.text(field, &id.to_string())).await;
+            let expected = if *is_repeat { "completed" } else { "failed" };
+            assert_eq!(import["testRun"]["status"], expected, "{field}: {case}");
+        }
     }
 }
 
