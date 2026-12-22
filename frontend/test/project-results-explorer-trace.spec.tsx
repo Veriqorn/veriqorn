@@ -138,9 +138,19 @@ describe('result attachments and the trace viewer', () => {
     expect(link?.hasAttribute('download')).toBe(true)
   })
 
+  it('opens the viewer full screen in the dialog with the same sandbox', async () => {
+    await openAttachments(payload({ viewerSameOrigin: true }))
+    await click('Full screen')
+
+    const frames = document.querySelectorAll('[role="dialog"] iframe')
+    expect(frames).toHaveLength(1)
+    expect(frames[0]?.getAttribute('sandbox')).toBe('allow-downloads allow-same-origin allow-scripts')
+    expect(document.querySelector('[role="dialog"]')?.className).toContain('h-[100dvh]')
+  })
+
   it('does not open the viewer in the dialog without the flag', async () => {
     await openAttachments(payload())
-    await click('Open')
+    await click('Full screen')
 
     expect(document.querySelector('iframe')).toBeNull()
     expect(document.body.textContent).toContain('turned off on this server')

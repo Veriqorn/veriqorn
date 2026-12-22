@@ -43,12 +43,15 @@ const normalizeOptionalText = (value?: string) => {
   return normalizedValue ? normalizedValue : undefined
 }
 
+// Browsers read `//host` and `/\host` as another origin, and drop tabs and newlines first.
+const isLocalPath = (path: string) => path.startsWith('/') && !/^\/[\\/]/.test(path.replace(/[\t\r\n]/g, ''))
+
 export const validateLoginSearch = (value: unknown): LoginSearch => {
   const parsed = loginSearchSchema.safeParse(value)
   const redirectTo = parsed.success ? parsed.data.redirectTo : undefined
 
   return {
-    redirectTo: redirectTo?.startsWith('/') ? redirectTo : undefined,
+    redirectTo: redirectTo && isLocalPath(redirectTo) ? redirectTo : undefined,
   }
 }
 

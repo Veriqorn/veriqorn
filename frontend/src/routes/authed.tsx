@@ -10,7 +10,7 @@ export const authedRoute = createRoute({
     const auth = await context.auth.ensureInitialized()
 
     if (auth.status !== 'authenticated') {
-      const redirectPath = `${location.pathname}${location.searchStr ? `?${location.searchStr}` : ''}`
+      const redirectPath = `${location.pathname}${location.searchStr}`
 
       throw redirect({
         search: { redirectTo: redirectPath },

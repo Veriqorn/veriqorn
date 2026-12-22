@@ -7,6 +7,7 @@ import {
   ChevronsUpDown,
   Clock,
   LoaderCircle,
+  Maximize2,
   Paperclip,
   RotateCcw,
   Search,
@@ -529,9 +530,7 @@ function CompactStep({
                               {inlinePreview ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                               Preview
                             </Button>
-                            <Button onClick={() => void onOpenAttachmentPreview(attachment)} size="sm" type="button" variant="outline">
-                              Open
-                            </Button>
+                            <OpenPreviewButton attachment={attachment} onOpen={onOpenAttachmentPreview} />
                           </>
                         ) : null}
                         <Button asChild size="sm" variant="outline">
@@ -732,6 +731,22 @@ function isPreviewableAttachment(attachment: TestAttachment) {
   return Boolean(attachment.isTrace || attachment.traceViewerUrl || attachment.traceAssetUrl || inferAttachmentPreviewKind(attachment))
 }
 
+// The trace viewer needs the whole window for its action list, so its dialog is full screen.
+function OpenPreviewButton({ attachment, onOpen }: { attachment: TestAttachment; onOpen: (attachment: TestAttachment) => Promise<void> | void }) {
+  return (
+    <Button onClick={() => void onOpen(attachment)} size="sm" type="button" variant="outline">
+      {isTraceAttachment(attachment) ? (
+        <>
+          <Maximize2 className="h-3.5 w-3.5" />
+          Full screen
+        </>
+      ) : (
+        'Open'
+      )}
+    </Button>
+  )
+}
+
 function AttachmentPreviewSurface({
   preview,
   variant,
@@ -741,7 +756,7 @@ function AttachmentPreviewSurface({
 }) {
   const mediaHeightClass = variant === 'dialog' ? 'max-h-[84vh]' : 'max-h-[360px]'
   const frameHeightClass = variant === 'dialog' ? 'h-[84vh]' : 'h-[360px]'
-  const traceHeightClass = variant === 'dialog' ? 'h-[88vh]' : 'h-[380px]'
+  const traceHeightClass = variant === 'dialog' ? 'h-full' : 'h-[75vh] min-h-[560px]'
 
   if (preview.loading) {
     return (
@@ -759,7 +774,7 @@ function AttachmentPreviewSurface({
   if (preview.kind === 'trace') {
     // The viewer needs its service worker, so it cannot run without its origin.
     return preview.viewerUrl ? (
-      <div className={`${traceHeightClass} overflow-hidden rounded-xl border border-[rgb(var(--app-line))] bg-[#0f172a] p-2`}>
+      <div className={`${traceHeightClass} overflow-hidden rounded-xl border border-[rgb(var(--app-line))] bg-[#0f172a] p-1`}>
         <iframe className="h-full w-full rounded-lg border border-white/10 bg-white" sandbox="allow-downloads allow-same-origin allow-scripts" src={preview.viewerUrl} title="Playwright Trace Viewer" />
       </div>
     ) : (
@@ -934,14 +949,21 @@ function useAttachmentPreviewState(apiClient: ApiClient, projectId: string, laun
     }
   }
 
+  const isTraceDialog = attachmentPreview?.kind === 'trace'
   const dialogs = (
     <Dialog onOpenChange={(open) => !open && closeAttachmentPreview()} open={attachmentPreview !== null}>
-      <DialogContent className="max-h-[96vh] w-[98vw] max-w-[98vw] overflow-hidden p-0 md:w-[96vw] xl:w-[1700px] xl:max-w-[98vw]">
-        <DialogHeader className="border-b border-[rgb(var(--app-line))] px-6 py-4">
-          <DialogTitle>{attachmentPreview?.kind === 'trace' ? 'Playwright Trace Preview' : 'Attachment Preview'}</DialogTitle>
+      <DialogContent
+        className={
+          isTraceDialog
+            ? 'flex h-[100dvh] w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0'
+            : 'max-h-[96vh] w-[98vw] max-w-[98vw] overflow-hidden p-0 md:w-[96vw] xl:w-[1700px] xl:max-w-[98vw]'
+        }
+      >
+        <DialogHeader className={`border-b border-[rgb(var(--app-line))] ${isTraceDialog ? 'shrink-0 py-2 pl-4 pr-14' : 'px-6 py-4'}`}>
+          <DialogTitle>{isTraceDialog ? 'Playwright Trace Preview' : 'Attachment Preview'}</DialogTitle>
           <DialogDescription>{attachmentPreview?.attachment.name || attachmentPreview?.attachment.source || attachmentPreview?.attachment.id || 'Attachment'}</DialogDescription>
         </DialogHeader>
-        <div className="max-h-[88vh] overflow-auto bg-[rgb(var(--app-surface))] p-4">
+        <div className={`overflow-auto bg-[rgb(var(--app-surface))] ${isTraceDialog ? 'min-h-0 flex-1 p-2' : 'max-h-[88vh] p-4'}`}>
           {attachmentPreview ? <AttachmentPreviewSurface preview={attachmentPreview} variant="dialog" /> : null}
         </div>
       </DialogContent>
@@ -999,9 +1021,7 @@ export function AttachmentList({
                         {inlinePreview ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                         Preview
                       </Button>
-                      <Button onClick={() => void onOpenAttachmentPreview(attachment)} size="sm" type="button" variant="outline">
-                        Open
-                      </Button>
+                      <OpenPreviewButton attachment={attachment} onOpen={onOpenAttachmentPreview} />
                       <Button asChild size="sm" variant="outline">
                         <a download href={attachment.traceAssetUrl || buildAttachmentDownloadUrl(projectId, launchId, attachment.id)}>
                           Download

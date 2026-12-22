@@ -10,14 +10,45 @@ change `docker-compose.yml`. Do not confuse it with
 - The server is new. `../backend-rust/src/server/route_list.rs` lists its
   routes. Try it with your reporters and integrations before you replace a
   working installation.
-- There are no published images of the server yet. Compose builds the server and
-  the web interface from this repository, so keep the checkout. The web
-  interface is still served by a small static file server that runs on Bun.
-- There is no update agent, so no updates from the web interface. To update,
-  back up the database, update the checkout and run `up -d --build` again.
+- There are no published images of the server or of this web interface. Compose
+  builds both from this repository, so keep the checkout. Bun is only the tool
+  that builds the web interface; no running container has it.
+- There is no update agent, so no updates from the web interface.
+  `update-agent/` belongs to `docker-compose.yml`: it pulls and verifies the
+  published `backend` and `frontend` images, which this installation does not
+  use. To update, back up the database, update the checkout and run
+  `up -d --build` again. Without `--build` Compose keeps the old images.
+- Docker Hub no longer serves `minio/minio` and `minio/mc` (checked in December
+  2026). A machine that does not have the two images of the Compose file yet
+  cannot start this installation until you provide them, for example with
+  `docker save` and `docker load`. This is true for `docker-compose.yml`, too.
 - The server image has no shell. The health check of Compose runs
   `veriqorn-server --healthcheck`, which asks `/healthz` in the container. It
   does not check the database or MinIO.
+
+## Web interface
+
+The `frontend` service is the `static` target of `../frontend/Dockerfile`: the
+built files and Caddy, which serves them on port 3000. Its container is
+read-only and keeps nothing. The settings in `../frontend/static` do what
+`../frontend/server.js` does in the other installations:
+
+- the security headers and the Content Security Policy, which allows the origin
+  of `VERIQORN_PUBLIC_URL` in frames and connections;
+- `/runtime-config.js`, written from the environment when the container starts,
+  so another address needs a restart and no build;
+- `index.html` for every path that is not a file, and for names that start with
+  a dot.
+
+Unlike `server.js`, it lets browsers keep the files under `/assets/`, whose
+names change with their content, and makes them check the other files again
+(`Cache-Control: no-cache`). It answers only `GET` and `HEAD`.
+
+## Processor architecture
+
+The images of the server and of the web interface build for `linux/amd64` and
+`linux/arm64`. The server has no cross build: build it on the architecture that
+runs it, or expect a long build under emulation. For MinIO see the limits above.
 
 ## Imports of reports
 

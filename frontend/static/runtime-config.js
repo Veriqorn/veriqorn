@@ -1,0 +1,1 @@
+window.__VERIQORN_RUNTIME_CONFIG__ = {"apiUrl":{{env "VERIQORN_API_URL" | toJson}},"appName":{{env "VERIQORN_APP_NAME" | toJson}},"appVersion":{{env "VERIQORN_APP_VERSION" | toJson}},"kbUrl":{{env "VERIQORN_KB_URL" | toJson}}};

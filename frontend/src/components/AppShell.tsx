@@ -188,7 +188,7 @@ export function AppShell() {
     }
 
     const target = resolveProjectSwitchTarget(location.pathname, normalizedNextProjectId)
-    const nextHref = `${target.href}${target.preserveSearch && location.searchStr ? `?${location.searchStr}` : ''}`
+    const nextHref = `${target.href}${target.preserveSearch ? location.searchStr : ''}`
     await navigate({ href: nextHref })
   }
 

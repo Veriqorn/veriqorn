@@ -81,13 +81,23 @@ services:
       minio-init:
         condition: service_completed_successfully
 
-  # Static files of the web interface.
+  # Static files of the web interface, served by Caddy. See ../frontend/static.
   frontend:
     image: ${VERIQORN_FRONTEND_IMAGE:-veriqorn-frontend}:${VERIQORN_IMAGE_TAG:-local}
     build:
       context: ..
       dockerfile: frontend/Dockerfile
+      target: static
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    # Port 3000 needs no capability, but the file capability of the caddy binary
+    # keeps it from starting without this one.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
     environment:
       VITE_API_URL: ${VERIQORN_PUBLIC_URL:-http://localhost:8080}
       VITE_KB_URL: ${NEXT_PUBLIC_KB_URL:-http://localhost:5174}

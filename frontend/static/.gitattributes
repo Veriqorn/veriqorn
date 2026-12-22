@@ -1,0 +1,2 @@
+# These files run inside a Linux container, also when built from Windows.
+* text eol=lf
