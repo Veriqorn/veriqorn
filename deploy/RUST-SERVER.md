@@ -10,14 +10,16 @@ change `docker-compose.yml`. Do not confuse it with
 - The server is new. `../backend-rust/src/server/route_list.rs` lists its
   routes. Try it with your reporters and integrations before you replace a
   working installation.
-- There are no published images of the server or of this web interface. Compose
-  builds both from this repository, so keep the checkout. Bun is only the tool
-  that builds the web interface; no running container has it.
+- Compose builds the server and the web interface from this repository unless
+  you name [published images](#published-images). Keep the checkout either way:
+  the Compose file and the proxy settings come from it. Bun is only the tool that
+  builds the web interface; no running container has it.
 - There is no update agent, so no updates from the web interface.
   `update-agent/` belongs to `docker-compose.yml`: it pulls and verifies the
   published `backend` and `frontend` images, which this installation does not
   use. To update, back up the database, update the checkout and run
-  `up -d --build` again. Without `--build` Compose keeps the old images.
+  `up -d --build` again. Without `--build` Compose keeps the old images. With
+  published images, set the new tag, then `pull` and `up -d --no-build`.
 - The object storage is [Silo](https://github.com/pgsty/silo), a maintained fork
   of MinIO, because MinIO no longer publishes its images on Docker Hub. An
   existing MinIO volume is used as it is; see
@@ -25,6 +27,44 @@ change `docker-compose.yml`. Do not confuse it with
 - The server image has no shell. The health check of Compose runs
   `veriqorn-server --healthcheck`, which asks `/healthz` in the container. It
   does not check the database or MinIO.
+
+## Published images
+
+A release tag `v*` publishes two images for `linux/amd64` and `linux/arm64`,
+with SBOM, provenance and a cosign signature:
+
+- `ghcr.io/veriqorn/veriqorn-server`
+- `ghcr.io/veriqorn/veriqorn-frontend-static`
+
+Releases up to v0.2.40 have none. To run them, check out the tag of the release
+and set in `.env.rust`, with the release in place of `vX.Y.Z`:
+
+```sh
+VERIQORN_SERVER_IMAGE=ghcr.io/veriqorn/veriqorn-server
+VERIQORN_FRONTEND_IMAGE=ghcr.io/veriqorn/veriqorn-frontend-static
+VERIQORN_IMAGE_TAG=vX.Y.Z
+PLATFORM_VERSION=vX.Y.Z
+```
+
+Then, in this directory:
+
+```sh
+docker compose --env-file .env.rust -f compose.rust-server.yml pull
+docker compose --env-file .env.rust -f compose.rust-server.yml up -d --no-build
+```
+
+Keep `--no-build`: a missing image is then an error and not a local build. Do not
+use `--build` with these settings, which gives a local build the name of the
+release.
+
+To check the signature of an image:
+
+```sh
+cosign verify \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/Veriqorn/veriqorn/.github/workflows/rust-server.yml@refs/tags/vX.Y.Z \
+  ghcr.io/veriqorn/veriqorn-server:vX.Y.Z
+```
 
 ## Web interface
 
@@ -48,7 +88,7 @@ names change with their content, and makes them check the other files again
 
 The images of the server and of the web interface build for `linux/amd64` and
 `linux/arm64`. The server has no cross build: build it on the architecture that
-runs it, or expect a long build under emulation. For MinIO see the limits above.
+runs it, or expect a long build under emulation. Published images exist for both. For MinIO see the limits above.
 
 ## Imports of reports
 
@@ -58,6 +98,15 @@ request. They stay in the `server_tmp` volume while they are imported, so keep
 turn them on, mount a directory that holds reports only, read-only, into
 `server` with another Compose file and set `ALLURE_IMPORT_ROOT` to its path in
 the container. Every maintainer of any project can import everything in it.
+
+## Source repositories
+
+The server works in `/app`, and a relative path of a repository, such as
+`backend/src` in saved settings, is resolved against it. So mount the directories
+under `/app`, read-only, into `server` with another Compose file. The server reads
+only inside the directories of `LOCAL_REPOSITORY_ROOTS`. Without a value in
+`.env.rust` these are `backend/src`, `frontend/src`, `packages/contracts/src`,
+`kb-site/src` and `test` under `/app`. The image holds no sources.
 
 ## New installation
 

@@ -3,6 +3,12 @@
 #
 #   docker compose --env-file .env.rust -f compose.rust-server.yml up -d --build
 #
+# That builds the server and the web interface from this checkout. To run the
+# images of a release, name them in .env.rust (see rust-server.env.example) and:
+#
+#   docker compose --env-file .env.rust -f compose.rust-server.yml pull
+#   docker compose --env-file .env.rust -f compose.rust-server.yml up -d --no-build
+#
 # Caddy is the only service with published ports. It serves the web interface and
 # the API from one origin, VERIQORN_PUBLIC_URL.
 name: veriqorn-rust
