@@ -29918,18 +29918,20 @@ DEALINGS IN THE SOFTWARE.
 Embedded files: Playwright Trace Viewer (veriqorn-server only)
 
 Third-party notices for the Playwright Trace Viewer in veriqorn-server
-(served under /playwright-trace-viewer)
+(served under /trace-viewer)
 
 The files are those of lib/vite/traceViewer of the npm package
-playwright-core 1.58.2, Apache License 2.0.
+playwright-core 1.66.1, Apache License 2.0.
 
-Modification by Veriqorn: the server changes sw.bundle.js when it serves it,
-so that content of a trace file cannot run script in the origin of the
-application. The changes are listed in trace_viewer.rs.
+Modifications by Veriqorn, made when the server serves the files: it changes
+sw.bundle.js, so that content of a trace file cannot run script in the origin of
+the application, and the pages (*.html), so that they start the app only with the
+current service worker. The changes are listed in trace_viewer.rs.
 
 The bundles contain these libraries, whose notices follow: React, React DOM and
 Scheduler (MIT), yaml (ISC), zip.js (BSD-3-Clause), CodeMirror (MIT), xterm.js
-and its fit addon (MIT), and the Codicons icon font by Microsoft Corporation
+and its fit addon (MIT), the module preload helpers of Vite (MIT), and the
+Codicons icon font by Microsoft Corporation
 (CC BY 4.0, https://github.com/microsoft/vscode-codicons).
 
 ================================================================
@@ -30742,3 +30744,28 @@ the avoidance of doubt, this paragraph does not form part of the
 public licenses.
 
 Creative Commons may be contacted at creativecommons.org.
+
+================================================================
+Vite
+
+MIT License
+
+Copyright (c) 2019-present, VoidZero Inc. and Vite contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

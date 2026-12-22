@@ -1,12 +1,24 @@
 //! The Playwright Trace Viewer, built into the binary.
 //!
-//! The files in `trace_viewer/files/` are those of `playwright-core` 1.58.2
+//! The files in `trace_viewer/files/` are those of `playwright-core` 1.66.1
 //! (Apache-2.0), see `trace_viewer/LICENSES.txt`. They are public, as in Bun.
 //!
 //! The viewer rebuilds web pages from a trace in the origin of this server, and
-//! a trace is a file that a test run has uploaded. The upstream service worker
-//! lets such a page run any script. So the server changes `sw.bundle.js` when it
-//! serves it ([`PATCHES`]) and gives every file a content security policy.
+//! a trace is a file that a test run has uploaded. So no content of a trace may
+//! run script there.
+//!
+//! - The upstream service worker renders a snapshot with all text escaped and
+//!   with a content security policy that admits one script, by a nonce, and it
+//!   sandboxes the files of a trace that have an address of their own. A test
+//!   keeps the texts that do this.
+//! - The server changes `sw.bundle.js` when it serves it: it sandboxes the other
+//!   answers from a trace ([`PATCHES`]) and keeps the worker from answering a
+//!   request for a script ([`WORKER_PRELUDE`]).
+//! - Every file of the viewer has a content security policy of its own.
+//!
+//! The pages wait for the current worker before they start the app ([`LOADER`]):
+//! a browser keeps the worker of an earlier version, which cannot read a newer
+//! trace.
 //!
 //! Bun has the viewer at [`OLD`], and its worker stays in every browser that has
 //! opened a trace there. It would go on answering for that address. So the viewer
@@ -34,39 +46,73 @@ macro_rules! files {
 }
 
 const FILES: &[(&str, &[u8])] = files!(
-    "codeMirrorModule.DYBRYzYX.css",
+    "codeMirrorModule.-QdMvsKi.css",
     "codicon.DCmgc-ay.ttf",
-    "defaultSettingsView.7ch9cixO.css",
-    "index.BDwrLSGN.js",
-    "index.BVu7tZDe.css",
+    "index.B_TqY17P.css",
+    "index.IyY9CuYx.js",
     "index.html",
     "manifest.webmanifest",
     "playwright-logo.svg",
+    "settingsView.-tCPC-qy.css",
+    "snapshot.B_TRmHQN.js",
     "snapshot.html",
     "sw.bundle.js",
-    "uiMode.Btcz36p_.css",
-    "uiMode.CQJ9SCIQ.js",
+    "uiMode.CYhuZWit.css",
+    "uiMode.dvQd-psC.js",
     "uiMode.html",
-    "xtermModule.DYP7pi_n.css"
+    "uiModeTrace.D_UqoIMH.js",
+    "uiModeTrace.html",
+    "workbench.qi5fVBrO.css",
+    "xtermModule.kHJ-D0s7.css"
 );
 
 const ASSETS: &[(&str, &[u8])] = files!(
-    "assets/codeMirrorModule-a5XoALAZ.js",
-    "assets/defaultSettingsView-CJSZINFr.js",
-    "assets/xtermModule-CsJ4vdCR.js"
+    "assets/codeMirrorModule-CSkp-Nts.js",
+    "assets/defaultSettingsView--egDycny.js",
+    "assets/modulepreload-polyfill-Dezn_h7o.js",
+    "assets/settingsView-B25beNj5.js",
+    "assets/urlMatch-DpjG71V2.js",
+    "assets/workbench-B9SN2Xrl.js",
+    "assets/xtermModule-De31YXYn.js"
 );
 
-/// The start of the served worker. A trace exists before the worker starts, so it
-/// cannot know the nonce that admits the script of the viewer itself.
-const WORKER_PRELUDE: &str = r#"/* Modified by Veriqorn, see LICENSES.txt. Upstream: playwright-core 1.58.2. */
-const VQ_NONCE = crypto.randomUUID();
-const VQ_SNAPSHOT_POLICY = "script-src 'nonce-" + VQ_NONCE + "'; object-src 'none'; form-action 'none'";
-const VQ_SANDBOX = (headers) => {
-  const result = new Headers(headers);
-  result.set("Content-Security-Policy", "sandbox");
-  return result;
-};
+/// The start of the served worker. Its listener comes before the one of upstream.
+/// A request that no listener answers goes to the server.
+const WORKER_PRELUDE: &str = r#"/* Modified by Veriqorn, see LICENSES.txt. Upstream: playwright-core 1.66.1. */
+// Nothing of a trace is a script, so the worker never answers a request for one.
+self.addEventListener("fetch", (event) => {
+  const scripts = ["script", "worker", "sharedworker", "audioworklet", "paintworklet", "xslt"];
+  if (scripts.includes(event.request.destination)) event.stopImmediatePropagation();
+});
 "#;
+
+/// Takes the place of the script tag of a page of the viewer. A browser that has
+/// the worker of an earlier version would otherwise show a trace with it. The
+/// app starts when the newest worker controls the page, or after half a minute.
+const LOADER: &str = r#"<script type="module">
+// Modified by Veriqorn, see LICENSES.txt.
+const workers = navigator.serviceWorker;
+const registration = await workers?.register("sw.bundle.js").catch(() => undefined);
+if (registration) {
+  await registration.update().catch(() => {});
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const { installing, waiting, active } = registration;
+    const { controller } = workers;
+    const current = active?.state === "activated" && (!controller || controller === active);
+    if (!installing && !waiting && (!active || current)) break;
+    await new Promise((resume) => setTimeout(resume, 20));
+  }
+}
+await import("{module}");
+</script>"#;
+
+const PAGE_NAMES: [&str; 4] = [
+    "index.html",
+    "snapshot.html",
+    "uiMode.html",
+    "uiModeTrace.html",
+];
 
 /// Takes the place of the worker at the old address. A browser looks for a new one
 /// when it opens a page there.
@@ -80,44 +126,16 @@ self.addEventListener("activate", (event) => event.waitUntil((async () => {
 
 /// Each text occurs exactly once in the upstream worker.
 const PATCHES: &[(&str, &str)] = &[
-    // The script of a snapshot got names from the trace as unescaped source code.
+    // A resource of a snapshot is data: no script, no origin. Its headers come
+    // from the trace.
     (
-        r#"(${JSON.stringify(s)}${t.map(n=>`, "${n}"`).join("")})"#,
-        r#"(${JSON.stringify(s).replace(/</g,"\\u003c")}${t.map(n=>", "+JSON.stringify(String(n)).replace(/</g,"\\u003c")).join("")})"#,
+        "l.set(`Content-Length`,String(s.size)),",
+        "l.set(`Content-Length`,String(s.size)),l.set(`Content-Security-Policy`,`sandbox`),",
     ),
-    // Only this script of a snapshot may run.
-    ("`<script>${or(", r#"`<script nonce="${VQ_NONCE}">${or("#),
-    // Text of the trace that comes before that script could take its nonce.
+    // The screenshot next to a snapshot is a file of the trace with its own type.
     (
-        "(n.doctype?`<!DOCTYPE ${n.doctype}>`:\"\")",
-        "(/^[\\w-]+$/.test(n.doctype)?`<!DOCTYPE ${n.doctype}>`:\"\")",
-    ),
-    // Event handlers and names that leave the markup. The policy stops the rest.
-    (
-        r#"y=_==="NOSCRIPT"?"X-NOSCRIPT":_,R=Object.entries(d||{});"#,
-        r#"y=_==="NOSCRIPT"||!/^[A-Za-z][\w:.-]*$/.test(_)?"X-NOSCRIPT":_,R=Object.entries(d||{}).filter(([k])=>/^[^\s"'<>\/=]+$/.test(k)&&!/^on/i.test(k));"#,
-    ),
-    (
-        r#"new Response(r.html,{status:200,headers:{"Content-Type":"text/html; charset=utf-8"}})"#,
-        r#"new Response(r.html,{status:200,headers:{"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":VQ_SNAPSHOT_POLICY}})"#,
-    ),
-    // Firefox over HTTPS replaced the policy of a snapshot.
-    (
-        r#"_.headers.set("Content-Security-Policy","upgrade-insecure-requests")"#,
-        r#"_.headers.append("Content-Security-Policy","upgrade-insecure-requests")"#,
-    ),
-    // Everything else that comes from a trace is data: no script, no origin.
-    (
-        r#"d.set("Content-Length",String(o.size)),"#,
-        r#"d.set("Content-Length",String(o.size)),d.set("Content-Security-Policy","sandbox"),"#,
-    ),
-    (
-        "new Response(await this._resourceLoader(i))",
-        r#"new Response(await this._resourceLoader(i),{headers:{"Content-Security-Policy":"sandbox"}})"#,
-    ),
-    (
-        "new Response(l,{status:200,headers:xo(e.searchParams)})",
-        "new Response(l,{status:200,headers:VQ_SANDBOX(xo(e.searchParams))})",
+        "new Response(await this._resourceLoader(n))",
+        "new Response(await this._resourceLoader(n),{headers:{\"Content-Security-Policy\":`sandbox`}})",
     ),
 ];
 
@@ -137,20 +155,38 @@ static WORKER: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// The hashes that admit the inline scripts of the upstream pages.
-static INLINE_SCRIPTS: LazyLock<String> = LazyLock::new(|| {
-    ["index.html", "snapshot.html"]
+/// The pages of the viewer as they are served, with [`LOADER`].
+static PAGES: LazyLock<Vec<(&str, String)>> = LazyLock::new(|| {
+    PAGE_NAMES
         .map(|name| {
             let page = std::str::from_utf8(file(FILES, name).expect("a listed file"))
                 .expect("the page is UTF-8");
-            let script = page
-                .split_once("<script>")
-                .and_then(|(_, rest)| rest.split_once("</script>"))
-                .expect("the page has a script")
-                .0;
+            let (before, rest) = page
+                .split_once(r#"<script type="module" crossorigin src=""#)
+                .expect("upstream has changed: the page has a module script");
+            let (module, after) = rest
+                .split_once(r#""></script>"#)
+                .expect("upstream has changed: the module script is empty");
+            let loader = LOADER.replace("{module}", module);
+            (name, format!("{before}{loader}{after}"))
+        })
+        .into()
+});
+
+/// The hashes that admit the inline scripts of the served pages.
+static INLINE_SCRIPTS: LazyLock<String> = LazyLock::new(|| {
+    PAGES
+        .iter()
+        .flat_map(|(_, page)| {
+            ["<script>", r#"<script type="module">"#].map(|open| page.split_once(open))
+        })
+        .flatten()
+        .map(|(_, rest)| {
+            let script = rest.split_once("</script>").expect("the script ends").0;
             let hash = digest::digest(&digest::SHA256, script.as_bytes());
             format!("'sha256-{}'", STANDARD.encode(hash))
         })
+        .collect::<Vec<_>>()
         .join(" ")
 });
 
@@ -197,9 +233,11 @@ async fn old_asset(Path(name): Path<String>, uri: Uri) -> Response {
 }
 
 async fn root_file(State(state): State<ServerState>, Path(name): Path<String>) -> Response {
-    let content = match name.as_str() {
-        WORKER_NAME => Some(WORKER.as_bytes()),
-        _ => file(FILES, &name),
+    let page = PAGES.iter().find(|(known, _)| *known == name);
+    let content = match page {
+        Some((_, page)) => Some(page.as_bytes()),
+        None if name == WORKER_NAME => Some(WORKER.as_bytes()),
+        None => file(FILES, &name),
     };
     serve(&state, &name, content)
 }
@@ -304,11 +342,54 @@ mod tests {
     #[test]
     fn every_patch_of_the_worker_applies() {
         assert!(WORKER.starts_with("/* Modified by Veriqorn"));
+        assert!(WORKER.contains("event.stopImmediatePropagation()"));
         for (from, to) in PATCHES {
             assert!(WORKER.contains(to), "{from}");
         }
-        assert!(!WORKER.contains("<script>${"));
-        assert!(!WORKER.contains(r#"`, "${n}"`"#));
+    }
+
+    /// What the upstream worker does itself to keep a trace from running script.
+    /// A new version that has lost one of these texts needs a new review.
+    #[test]
+    fn upstream_still_protects_its_pages() {
+        let upstream = std::str::from_utf8(file(FILES, WORKER_NAME).unwrap()).unwrap();
+        for text in [
+            // The policy of a snapshot, also over HTTPS.
+            "\"Content-Security-Policy\":`script-src 'nonce-${i.scriptNonce}'; object-src 'none'; form-action 'none'`",
+            "o.headers.append(`Content-Security-Policy`,`upgrade-insecure-requests`)",
+            // The markup of a snapshot.
+            "n.doctype?.replace(/[^a-zA-Z0-9]/g,``)",
+            r#"function u(e){return!!e&&!/[\s=<>\/"']/.test(e)}"#,
+            "openTag(e){return u(e)?",
+            "attribute(e,t){u(e)&&",
+            "if(o.toUpperCase()===`SCRIPT`)return",
+            "if(t.toLowerCase().startsWith(`on`))continue",
+            r"let r=e=>JSON.stringify(e).replace(/</g,`\\u003c`)",
+            // A file of a trace.
+            "t.set(`Content-Security-Policy`,`sandbox`)",
+            "[`iframe`,`frame`,`embed`,`object`].includes(t.destination)&&!n.searchParams.has(`dn`)",
+        ] {
+            assert_eq!(upstream.matches(text).count(), 1, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_page_waits_for_the_newest_worker() {
+        let policy = page_policy(&[]);
+        let html = FILES.iter().filter(|(name, _)| name.ends_with(".html"));
+        assert_eq!(html.count(), PAGE_NAMES.len());
+        for name in PAGE_NAMES {
+            let page = text(get(&format!("{INDEX}/{name}")).await).await;
+            assert!(page.contains("registration.update()"), "{name}");
+            assert!(!page.contains("crossorigin src="), "{name}");
+            for script in page.split("<script").skip(1) {
+                let (_, script) = script.split_once('>').unwrap();
+                let script = script.split_once("</script>").unwrap().0;
+                let hash = digest::digest(&digest::SHA256, script.as_bytes());
+                let hash = format!("'sha256-{}'", STANDARD.encode(hash));
+                assert!(policy.contains(&hash), "{name}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -336,7 +417,7 @@ mod tests {
             header_of(&worker, header::CONTENT_SECURITY_POLICY),
             "default-src 'none'; connect-src 'self' data: blob:"
         );
-        assert!(text(worker).await.contains("VQ_SNAPSHOT_POLICY"));
+        assert!(text(worker).await.contains("stopImmediatePropagation"));
     }
 
     #[tokio::test]
@@ -369,8 +450,8 @@ mod tests {
                 "/trace-viewer/snapshot.html",
             ),
             (
-                "/playwright-trace-viewer/assets/xtermModule-CsJ4vdCR.js",
-                "/trace-viewer/assets/xtermModule-CsJ4vdCR.js",
+                "/playwright-trace-viewer/assets/xtermModule-De31YXYn.js",
+                "/trace-viewer/assets/xtermModule-De31YXYn.js",
             ),
         ] {
             let response = get(path).await;
@@ -394,7 +475,7 @@ mod tests {
             "/trace-viewer/.gitattributes",
             "/trace-viewer/..%2Ftrace_viewer.rs",
             "/trace-viewer/assets/..%2Findex.html",
-            "/trace-viewer/assets%2FxtermModule-CsJ4vdCR.js",
+            "/trace-viewer/assets%2FxtermModule-De31YXYn.js",
         ] {
             let response = get(path).await;
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
