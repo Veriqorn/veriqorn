@@ -2,9 +2,8 @@
 
 One crate, two programs:
 
-- `veriqorn-server` is the public API server. It is written to replace the Bun
-  backend in `../backend`. It serves a part of the routes so far, so it cannot
-  run an installation alone yet. `src/server/route_list.rs` shows what is done.
+- `veriqorn-server` is the public API server of Veriqorn. See
+  `../deploy/RUST-SERVER.md` for the installation.
 - `veriqorn-rust-runs-reader` is the internal sidecar that the Bun backend can
   call. See `../deploy/RUST-MIGRATION.md`. It goes away together with Bun.
 
