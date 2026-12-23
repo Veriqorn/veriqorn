@@ -28,7 +28,7 @@
     "typecheck:backend": "bun run --cwd backend typecheck",
     "typecheck:contracts": "bun run --cwd packages/contracts typecheck",
     "typecheck:extension-sdk": "bun run --cwd packages/extension-sdk typecheck",
-    "audit": "bun audit",
+    "audit": "bun audit && bun run --cwd kb-site audit",
     "check:backend": "bun run --cwd backend check",
     "test:update-agent": "node --test deploy/update-agent/test/update-helpers.test.mjs"
   },

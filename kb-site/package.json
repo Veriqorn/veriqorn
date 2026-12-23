@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit -p tsconfig.app.json && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "audit": "bun audit"
   },
   "dependencies": {
     "@tanstack/react-router": "1.170.46",
