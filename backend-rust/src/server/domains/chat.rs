@@ -4,7 +4,12 @@
 use crate::{
     chat::{self, MAX_MESSAGES, MAX_TEXT, Operation},
     server::{
-        auth::{CurrentUser, session},
+        auth::{
+            CurrentUser,
+            project::{self, ProjectRole},
+            session,
+        },
+        domains::ai_kb::context::Articles,
         error::HttpError,
         http::{
             JsonBody, Reply, cookies, no_content, ok,
@@ -296,6 +301,10 @@ async fn delete_message(
 
 /// Saves the question, then streams the answer as server-sent events:
 /// `chunk` for each piece, then `done` with the saved message, or `error`.
+///
+/// With the `projectId` of a project, as on the knowledge base site, the answer
+/// comes from the articles of that project. Without one, the model gets the
+/// conversation alone.
 async fn stream_message(
     State(state): State<ServerState>,
     user: CurrentUser,
@@ -303,12 +312,10 @@ async fn stream_message(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, HttpError> {
-    let content = check(
-        &lenient(&body),
-        "CHAT_VALIDATION",
-        "content is required",
-        |fields| fields.text("content").required(),
-    )?;
+    let body = lenient(&body);
+    let content = check(&body, "CHAT_VALIDATION", "content is required", |fields| {
+        fields.text("content").required()
+    })?;
     if content.trim().is_empty() {
         return Err(invalid("content is required"));
     }
@@ -316,7 +323,17 @@ async fn stream_message(
     let conversation = conversation_id(&id)?;
     let token = cookies::read_token(&headers)
         .ok_or_else(|| HttpError::unauthorized("AUTH_REQUIRED", "Authentication is required"))?;
-    let history = ask(&state, &user, conversation, &content).await?;
+    // Checked before the question is stored: a refused one leaves no trace.
+    let articles = match body["projectId"].as_str() {
+        Some(project) => {
+            let grant = project::grant(&state, &user, project).await?;
+            grant.require_active()?;
+            grant.require(ProjectRole::Viewer)?;
+            Some(Articles::read(&state, &grant.project_id).await?)
+        }
+        None => None,
+    };
+    let history = ask(&state, &user, conversation, &content, articles.as_ref()).await?;
 
     let (events, response) = event_stream();
     let turn = Turn {
@@ -340,6 +357,7 @@ async fn ask(
     user: &CurrentUser,
     conversation: i32,
     content: &str,
+    articles: Option<&Articles>,
 ) -> Result<Vec<llm::Message>, HttpError> {
     let mut db = state.db().await?;
     let transaction = db.transaction().await?;
@@ -355,10 +373,6 @@ async fn ask(
         )
         .await?;
     transaction.commit().await?;
-    let instruction = llm::Message {
-        role: "system",
-        content: INSTRUCTION.into(),
-    };
     let history = rows.iter().rev().map(|row| llm::Message {
         role: match row.get::<_, &str>(0) {
             "assistant" => "assistant",
@@ -367,7 +381,16 @@ async fn ask(
         },
         content: row.get(1),
     });
-    Ok(std::iter::once(instruction).chain(history).collect())
+    Ok(match articles {
+        Some(articles) => articles.prompt(history.collect()),
+        None => {
+            let instruction = llm::Message {
+                role: "system",
+                content: INSTRUCTION.into(),
+            };
+            std::iter::once(instruction).chain(history).collect()
+        }
+    })
 }
 
 /// Who asked, and where.

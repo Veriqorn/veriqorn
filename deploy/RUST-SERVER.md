@@ -1,8 +1,8 @@
 # Run Veriqorn on the Rust server
 
 `compose.rust-server.yml` is a complete installation without the Bun backend:
-the Rust server, PostgreSQL 14, MinIO, the web interface and Caddy. It does not
-change `docker-compose.yml`. Do not confuse it with
+the Rust server, PostgreSQL 14, MinIO, the web interface, the knowledge base
+site and Caddy. It does not change `docker-compose.yml`. Do not confuse it with
 [the Rust migration candidate](RUST-MIGRATION.md), where Rust runs next to Bun.
 
 ## Limits
@@ -10,10 +10,9 @@ change `docker-compose.yml`. Do not confuse it with
 - The server is new. `../backend-rust/src/server/route_list.rs` lists its
   routes. Try it with your reporters and integrations before you replace a
   working installation.
-- Compose builds the server and the web interface from this repository unless
-  you name [published images](#published-images). Keep the checkout either way:
+- Compose builds the server and both sites from this repository unless you name [published images](#published-images). Keep the checkout either way:
   the Compose file and the proxy settings come from it. Bun is only the tool that
-  builds the web interface; no running container has it.
+  builds the sites; no running container has it.
 - There is no update agent, so no updates from the web interface.
   `update-agent/` belongs to `docker-compose.yml`: it pulls and verifies the
   published `backend` and `frontend` images, which this installation does not
@@ -30,11 +29,12 @@ change `docker-compose.yml`. Do not confuse it with
 
 ## Published images
 
-A release tag `v*` publishes two images for `linux/amd64` and `linux/arm64`,
+A release tag `v*` publishes three images for `linux/amd64` and `linux/arm64`,
 with SBOM, provenance and a cosign signature:
 
 - `ghcr.io/veriqorn/veriqorn-server`
 - `ghcr.io/veriqorn/veriqorn-frontend-static`
+- `ghcr.io/veriqorn/veriqorn-kb-site`
 
 Releases up to v0.2.40 have none. To run them, check out the tag of the release
 and set in `.env.rust`, with the release in place of `vX.Y.Z`:
@@ -42,6 +42,7 @@ and set in `.env.rust`, with the release in place of `vX.Y.Z`:
 ```sh
 VERIQORN_SERVER_IMAGE=ghcr.io/veriqorn/veriqorn-server
 VERIQORN_FRONTEND_IMAGE=ghcr.io/veriqorn/veriqorn-frontend-static
+VERIQORN_KB_SITE_IMAGE=ghcr.io/veriqorn/veriqorn-kb-site
 VERIQORN_IMAGE_TAG=vX.Y.Z
 PLATFORM_VERSION=vX.Y.Z
 ```
@@ -84,9 +85,21 @@ Unlike `server.js`, it lets browsers keep the files under `/assets/`, whose
 names change with their content, and makes them check the other files again
 (`Cache-Control: no-cache`). It answers only `GET` and `HEAD`.
 
+## Knowledge base site
+
+The knowledge base is a site of its own, `../kb-site`, with its own sign-in: its
+readers need no access to the runs. The "Knowledge Base" entry of the web
+interface opens it. Its service is Caddy with the built files, on port 5174, and
+Caddy sends `/api` of that origin to the server.
+
+It is at `NEXT_PUBLIC_KB_URL`, `http://localhost:5174` by default. For a public
+name, set that address and `VERIQORN_KB_SITE_ADDRESS`; see the example file.
+Its chat answers from the articles of the project that is selected there. A
+language model in the settings of the platform writes the answers.
+
 ## Processor architecture
 
-The images of the server and of the web interface build for `linux/amd64` and
+The images of the server and of both sites build for `linux/amd64` and
 `linux/arm64`. The server has no cross build: build it on the architecture that
 runs it, or expect a long build under emulation. Published images exist for both. For MinIO see the limits above.
 

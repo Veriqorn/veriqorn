@@ -1,5 +1,6 @@
-# One origin for the web interface and the Rust server. The routes of the server
-# are listed in backend-rust/src/server/route_list.rs.
+# One origin for the web interface and the Rust server, and one for the knowledge
+# base site, which calls the same server. The routes of the server are listed in
+# backend-rust/src/server/route_list.rs.
 #
 # Caddy keeps the Host header and sets X-Forwarded-For, -Host and -Proto itself.
 # /ws depends on this: the server compares the Origin of the page with
@@ -33,5 +34,21 @@
   }
   handle {
     reverse_proxy frontend:3000
+  }
+}
+
+{$VERIQORN_KB_SITE_ADDRESS} {
+  @compressible not path /api/v1/chat/conversations/*/message-streams
+  encode @compressible zstd gzip
+
+  @https protocol https
+  header @https ?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+  @server path /api/* /healthz
+  handle @server {
+    reverse_proxy server:3001
+  }
+  handle {
+    reverse_proxy kb-site:5174
   }
 }

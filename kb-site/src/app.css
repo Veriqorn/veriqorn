@@ -1,0 +1,440 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 42 33% 97%;
+    --foreground: 210 24% 15%;
+    --card: 0 0% 100%;
+    --card-foreground: 210 24% 15%;
+    --primary: 201 79% 42%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 38 45% 93%;
+    --secondary-foreground: 210 24% 15%;
+    --muted: 40 30% 94%;
+    --muted-foreground: 215 13% 41%;
+    --accent: 24 82% 92%;
+    --accent-foreground: 210 24% 15%;
+    --border: 30 24% 86%;
+    --input: 30 24% 86%;
+    --ring: 201 79% 42%;
+    --radius: 1rem;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    background:
+      radial-gradient(circle at top left, rgba(255, 201, 109, 0.28), transparent 28%),
+      radial-gradient(circle at top right, rgba(64, 147, 255, 0.16), transparent 24%),
+      linear-gradient(180deg, #f8f4ea 0%, #f6f2e7 34%, #f7f5ef 100%);
+    font-family: "Segoe UI", "Trebuchet MS", Arial, sans-serif;
+    min-height: 100vh;
+  }
+}
+
+@layer components {
+  .kb-app-shell {
+    @apply min-h-screen;
+  }
+
+  .kb-shell-grid {
+    @apply mx-auto flex max-w-[1600px] gap-6 px-4 pb-6 pt-5 lg:px-6;
+  }
+
+  .kb-main-pane {
+    @apply min-w-0 flex-1 overflow-auto rounded-[2rem] border border-white/60 bg-white/70 shadow-[0_24px_80px_rgba(110,93,63,0.12)] backdrop-blur;
+  }
+
+  .kb-header {
+    @apply sticky top-0 z-30 border-b border-white/50 bg-[rgba(250,247,239,0.84)] backdrop-blur-xl;
+  }
+
+  .kb-header__bar {
+    @apply mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-4 py-4 lg:px-6;
+  }
+
+  .kb-header__brand {
+    @apply flex items-center gap-3;
+  }
+
+  .kb-header__glyph {
+    @apply flex h-11 w-11 items-center justify-center rounded-2xl bg-sky-600 text-white shadow-[0_12px_28px_rgba(16,102,177,0.28)];
+  }
+
+  .kb-header__eyebrow {
+    @apply text-[11px] font-semibold uppercase tracking-[0.22em] text-slate-500;
+  }
+
+  .kb-header__title {
+    @apply text-xl font-semibold tracking-tight text-slate-900;
+  }
+
+  .kb-header__meta {
+    @apply flex items-center gap-3;
+  }
+
+  .kb-header__pill {
+    @apply hidden items-center gap-2 rounded-full border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-700 sm:flex;
+  }
+
+  .kb-header__back {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white/80 px-3 py-2 text-sm font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900;
+  }
+
+  .kb-header__project {
+    @apply hidden items-center gap-2 rounded-full border border-slate-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-slate-600 sm:flex;
+  }
+
+  .kb-header__project select {
+    @apply max-w-40 bg-transparent text-sm font-semibold text-slate-800 outline-none;
+  }
+
+  .kb-header__user {
+    @apply hidden min-w-0 flex-col text-right md:flex;
+  }
+
+  .kb-header__user-name {
+    @apply truncate text-sm font-semibold text-slate-900;
+  }
+
+  .kb-header__user-role {
+    @apply text-xs uppercase tracking-[0.14em] text-slate-500;
+  }
+
+  .kb-header__logout {
+    @apply inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white/80 px-3 py-2 text-sm text-slate-600 transition hover:border-slate-300 hover:text-slate-900;
+  }
+
+  .kb-sidebar {
+    @apply hidden h-[calc(100vh-7.5rem)] w-72 shrink-0 flex-col overflow-y-auto rounded-[2rem] border border-white/60 bg-[linear-gradient(180deg,rgba(255,255,255,0.86),rgba(249,246,238,0.9))] p-3 shadow-[0_20px_60px_rgba(110,93,63,0.12)] lg:flex;
+  }
+
+  .kb-sidebar__nav {
+    @apply flex flex-1 flex-col gap-1;
+  }
+
+  .kb-sidebar__separator {
+    @apply my-2 border-t border-[rgba(135,119,90,0.14)];
+  }
+
+  .kb-sidebar__link {
+    @apply flex items-center gap-2 rounded-2xl px-3 py-2.5 text-sm font-medium transition;
+  }
+
+  .kb-sidebar__link--active {
+    @apply bg-slate-900 text-white shadow-sm;
+  }
+
+  .kb-sidebar__link--idle {
+    @apply text-slate-600 hover:bg-white hover:text-slate-900;
+  }
+
+  .kb-sidebar__group {
+    @apply flex w-full items-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium transition;
+  }
+
+  .kb-sidebar__group--active {
+    @apply text-sky-700;
+  }
+
+  .kb-sidebar__group--idle {
+    @apply text-slate-500 hover:text-slate-900;
+  }
+
+  .kb-sidebar__article-link {
+    @apply block truncate rounded-xl px-2 py-1.5 text-xs transition;
+  }
+
+  .kb-sidebar__article-link--active {
+    @apply bg-sky-50 font-medium text-sky-700;
+  }
+
+  .kb-sidebar__article-link--idle {
+    @apply text-slate-500 hover:bg-white hover:text-slate-900;
+  }
+
+  .kb-sidebar__profile {
+    @apply mt-3 flex w-full items-center gap-2 rounded-2xl border border-slate-200 bg-white/80 p-2 text-left transition hover:border-slate-300 hover:bg-white;
+  }
+
+  .kb-sidebar__profile-icon {
+    @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white;
+  }
+
+  .kb-sidebar__profile-copy {
+    @apply flex min-w-0 flex-1 flex-col;
+  }
+
+  .kb-sidebar__profile-copy strong {
+    @apply truncate text-sm font-semibold text-slate-900;
+  }
+
+  .kb-sidebar__profile-copy small {
+    @apply text-xs uppercase tracking-[0.14em] text-slate-500;
+  }
+
+  .kb-sidebar__profile-logout {
+    @apply shrink-0 text-slate-400;
+  }
+
+  .kb-page {
+    @apply mx-auto max-w-6xl p-6 lg:p-8;
+  }
+
+  .kb-home {
+    @apply space-y-8;
+  }
+
+  .kb-hero {
+    @apply grid gap-6 rounded-[2rem] border border-white/60 bg-[linear-gradient(135deg,rgba(255,255,255,0.95),rgba(246,240,227,0.92))] p-6 shadow-[0_20px_60px_rgba(110,93,63,0.11)] lg:grid-cols-[1.3fr_0.7fr] lg:p-8;
+  }
+
+  .kb-chip {
+    @apply inline-flex rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold uppercase tracking-[0.18em] text-amber-700;
+  }
+
+  .kb-hero__title {
+    @apply mt-4 max-w-3xl text-3xl font-semibold tracking-tight text-slate-950 lg:text-5xl;
+  }
+
+  .kb-hero__copy {
+    @apply mt-4 max-w-2xl text-base leading-7 text-slate-600;
+  }
+
+  .kb-hero__stats {
+    @apply grid gap-4 sm:grid-cols-2 lg:grid-cols-1;
+  }
+
+  .kb-stat {
+    @apply flex flex-col rounded-[1.6rem] border border-slate-200/70 bg-white/75 p-5;
+  }
+
+  .kb-stat__value {
+    @apply text-3xl font-semibold text-slate-950;
+  }
+
+  .kb-stat__label {
+    @apply mt-1 text-sm text-slate-500;
+  }
+
+  .kb-card-grid {
+    @apply grid gap-4 md:grid-cols-2;
+  }
+
+  .kb-feature-card {
+    @apply flex items-start gap-3 rounded-[1.75rem] border border-white/60 bg-white/80 p-5 shadow-[0_16px_40px_rgba(110,93,63,0.09)] transition hover:-translate-y-0.5 hover:border-sky-200 hover:bg-white;
+  }
+
+  .kb-feature-card__title {
+    @apply font-semibold text-slate-900;
+  }
+
+  .kb-feature-card__copy {
+    @apply mt-1 text-sm text-slate-500;
+  }
+
+  .kb-section {
+    @apply rounded-[1.75rem] border border-white/60 bg-white/75 p-5 shadow-[0_16px_40px_rgba(110,93,63,0.08)];
+  }
+
+  .kb-section__header {
+    @apply mb-5;
+  }
+
+  .kb-section__title {
+    @apply text-2xl font-semibold tracking-tight text-slate-950;
+  }
+
+  .kb-section__copy {
+    @apply mt-2 text-sm text-slate-500;
+  }
+
+  .kb-article-teaser {
+    @apply flex items-center gap-2 rounded-2xl border border-slate-200/70 bg-white/90 px-3 py-3 text-sm transition hover:border-sky-200 hover:bg-sky-50/50;
+  }
+
+  .kb-empty-state {
+    @apply rounded-[1.75rem] border border-dashed border-slate-300 bg-white/55 p-8 text-center;
+  }
+
+  .kb-article-card {
+    @apply flex flex-col gap-2 rounded-[1.35rem] border border-slate-200/70 bg-white/90 p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-sky-200 hover:bg-white;
+  }
+
+  .kb-tag {
+    @apply rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600;
+  }
+
+  .kb-article-view {
+    @apply max-w-4xl rounded-[1.75rem] border border-white/60 bg-white/80 p-6 shadow-[0_18px_44px_rgba(110,93,63,0.09)];
+  }
+
+  .kb-chat {
+    @apply flex h-[calc(100vh-10rem)] min-h-[640px];
+  }
+
+  .kb-chat__sidebar {
+    @apply hidden w-72 shrink-0 border-r border-border/60 bg-[rgba(248,244,236,0.74)] lg:flex lg:flex-col;
+  }
+
+  .kb-chat__sidebar-header {
+    @apply border-b border-border/60 p-4;
+  }
+
+  .kb-chat__new {
+    @apply flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-3 py-3 text-sm font-medium text-white transition hover:bg-slate-800;
+  }
+
+  .kb-chat__conversation {
+    @apply flex cursor-pointer items-center gap-2 border-b border-border/30 px-4 py-3 transition hover:bg-white/55;
+  }
+
+  .kb-chat__conversation--active {
+    @apply border-l-2 border-l-sky-600 bg-white;
+  }
+
+  .kb-chat__delete {
+    @apply text-muted-foreground opacity-0 transition hover:text-red-500;
+  }
+
+  .kb-chat__main {
+    @apply flex min-w-0 flex-1 flex-col;
+  }
+
+  .kb-chat__empty {
+    @apply rounded-[2rem] border border-dashed border-slate-300 bg-white/60 px-8 py-10 text-center;
+  }
+
+  .kb-chat__empty-action {
+    @apply mt-4 rounded-2xl bg-slate-900 px-4 py-2.5 text-sm text-white transition hover:bg-slate-800;
+  }
+
+  .kb-login {
+    @apply relative min-h-screen overflow-hidden;
+  }
+
+  .kb-login__backdrop {
+    @apply absolute inset-0;
+    background:
+      radial-gradient(circle at 15% 20%, rgba(255, 194, 91, 0.28), transparent 24%),
+      radial-gradient(circle at 80% 18%, rgba(72, 153, 255, 0.18), transparent 28%),
+      linear-gradient(135deg, rgba(252, 248, 239, 0.96), rgba(244, 238, 225, 0.92));
+  }
+
+  .kb-login__grid {
+    @apply relative z-10 mx-auto grid min-h-screen max-w-7xl items-center gap-10 px-6 py-10 lg:grid-cols-[1.1fr_0.9fr];
+  }
+
+  .kb-login__hero {
+    @apply max-w-2xl;
+  }
+
+  .kb-login__badge {
+    @apply inline-flex items-center gap-2 rounded-full border border-amber-200 bg-white/80 px-3 py-1 text-xs font-semibold uppercase tracking-[0.18em] text-amber-700;
+  }
+
+  .kb-login__title {
+    @apply mt-5 text-4xl font-semibold leading-tight tracking-tight text-slate-950 lg:text-6xl;
+  }
+
+  .kb-login__copy {
+    @apply mt-5 text-base leading-7 text-slate-600;
+  }
+
+  .kb-login__highlights {
+    @apply mt-8 space-y-3;
+  }
+
+  .kb-login__highlight {
+    @apply flex items-center gap-3 rounded-2xl border border-white/60 bg-white/70 px-4 py-3 text-sm text-slate-700 shadow-sm;
+  }
+
+  .kb-login__card {
+    @apply rounded-[2rem] border border-white/70 bg-white/80 p-6 shadow-[0_28px_90px_rgba(110,93,63,0.14)] backdrop-blur lg:p-8;
+  }
+
+  .kb-login__brand {
+    @apply flex items-center gap-4;
+  }
+
+  .kb-login__brand-icon {
+    @apply flex h-16 w-16 items-center justify-center rounded-[1.4rem] bg-sky-600 text-white shadow-[0_16px_34px_rgba(16,102,177,0.26)];
+  }
+
+  .kb-login__brand-eyebrow {
+    @apply text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-500;
+  }
+
+  .kb-login__brand-title {
+    @apply mt-1 text-2xl font-semibold tracking-tight text-slate-950;
+  }
+
+  .kb-login__intro {
+    @apply mt-8;
+  }
+
+  .kb-login__intro-title {
+    @apply text-lg font-semibold text-slate-900;
+  }
+
+  .kb-login__intro-copy {
+    @apply mt-1 text-sm text-slate-500;
+  }
+
+  .kb-login__form {
+    @apply mt-6 space-y-4;
+  }
+
+  .kb-login__field {
+    @apply space-y-1.5;
+  }
+
+  .kb-login__label {
+    @apply block text-sm font-medium text-slate-700;
+  }
+
+  .kb-login__input {
+    @apply w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 shadow-sm outline-none transition focus:border-sky-300 focus:ring-2 focus:ring-sky-200;
+  }
+
+  .kb-login__submit {
+    @apply w-full rounded-2xl bg-slate-900 px-4 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-50;
+  }
+
+  .kb-login__error {
+    @apply rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-600;
+  }
+
+  .kb-loading-shell {
+    @apply flex min-h-screen items-center justify-center px-6;
+  }
+
+  .kb-loading-card {
+    @apply flex flex-col items-center gap-4 rounded-[2rem] border border-white/70 bg-white/80 px-8 py-10 text-center shadow-[0_24px_70px_rgba(110,93,63,0.14)];
+  }
+
+  .kb-loading-orb {
+    @apply h-12 w-12 rounded-full bg-sky-500;
+    animation: kb-pulse 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes kb-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.92);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}

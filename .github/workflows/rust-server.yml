@@ -1,7 +1,7 @@
 name: Rust server
 
 # Checks the Rust installation (deploy/compose.rust-server.yml) on every change
-# and publishes its two images on a release tag. The images of the Bun
+# and publishes its three images on a release tag. The images of the Bun
 # installation are published by release-community.yml.
 
 on:
@@ -120,6 +120,9 @@ jobs:
       - name: Build the static frontend image
         run: docker build --target static -f frontend/Dockerfile -t veriqorn-frontend-static:ci .
 
+      - name: Build the knowledge base site image
+        run: docker build -f kb-site/Dockerfile -t veriqorn-kb-site:ci .
+
       - name: Inspect the static frontend image boundary
         run: |
           docker run --rm --entrypoint sh veriqorn-frontend-static:ci -c '
@@ -185,7 +188,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [server, frontend-static]
+        image: [server, frontend-static, kb-site]
         arch: [amd64, arm64]
         include:
           - image: server
@@ -194,6 +197,8 @@ jobs:
           - image: frontend-static
             dockerfile: frontend/Dockerfile
             target: static
+          - image: kb-site
+            dockerfile: kb-site/Dockerfile
           - arch: amd64
             runner: ubuntu-24.04
           - arch: arm64
@@ -262,7 +267,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [server, frontend-static]
+        image: [server, frontend-static, kb-site]
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

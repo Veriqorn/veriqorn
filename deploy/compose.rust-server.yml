@@ -3,14 +3,15 @@
 #
 #   docker compose --env-file .env.rust -f compose.rust-server.yml up -d --build
 #
-# That builds the server and the web interface from this checkout. To run the
-# images of a release, name them in .env.rust (see rust-server.env.example) and:
+# That builds the server, the web interface and the knowledge base site from this
+# checkout. To run the images of a release, name them in .env.rust (see rust-server.env.example) and:
 #
 #   docker compose --env-file .env.rust -f compose.rust-server.yml pull
 #   docker compose --env-file .env.rust -f compose.rust-server.yml up -d --no-build
 #
 # Caddy is the only service with published ports. It serves the web interface and
-# the API from one origin, VERIQORN_PUBLIC_URL.
+# the API from one origin, VERIQORN_PUBLIC_URL, and the knowledge base site with
+# the same API from another, NEXT_PUBLIC_KB_URL.
 name: veriqorn-rust
 
 services:
@@ -54,7 +55,7 @@ services:
       MINIO_ENABLED: ${MINIO_ENABLED:-true}
       # Required once, to take over a database of the Bun backend.
       BACKEND_BUN_TIME_ZONE: ${BACKEND_BUN_TIME_ZONE:-}
-      CORS_ORIGINS: ${VERIQORN_PUBLIC_URL:-http://localhost:8080}
+      CORS_ORIGINS: ${VERIQORN_PUBLIC_URL:-http://localhost:8080},${NEXT_PUBLIC_KB_URL:-http://localhost:5174}
       FRONTEND_URL: ${VERIQORN_PUBLIC_URL:-http://localhost:8080}
       # Empty: secure cookies follow the scheme of VERIQORN_PUBLIC_URL.
       BACKEND_SECURE_COOKIES: ${BACKEND_SECURE_COOKIES:-}
@@ -109,21 +110,43 @@ services:
       VITE_KB_URL: ${NEXT_PUBLIC_KB_URL:-http://localhost:5174}
       PLATFORM_VERSION: ${PLATFORM_VERSION:-dev}
 
+  # The knowledge base, a site of its own. See ../kb-site.
+  kb-site:
+    image: ${VERIQORN_KB_SITE_IMAGE:-veriqorn-kb-site}:${VERIQORN_IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: kb-site/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    # As for the frontend.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      VITE_API_URL: ${NEXT_PUBLIC_KB_URL:-http://localhost:5174}
+      VITE_PLATFORM_URL: ${VERIQORN_PUBLIC_URL:-http://localhost:8080}
+
   caddy:
     image: caddy:2.8-alpine
     restart: unless-stopped
     ports:
       - "${VERIQORN_BIND_ADDRESS:-127.0.0.1}:${VERIQORN_HTTP_PORT:-8080}:80"
       - "${VERIQORN_BIND_ADDRESS:-127.0.0.1}:${VERIQORN_HTTPS_PORT:-8443}:443"
+      - "${VERIQORN_BIND_ADDRESS:-127.0.0.1}:${VERIQORN_KB_PORT:-5174}:5174"
     environment:
       # ":80" serves plain HTTP. A public DNS name turns on automatic TLS.
       VERIQORN_SITE_ADDRESS: ${VERIQORN_SITE_ADDRESS:-:80}
+      VERIQORN_KB_SITE_ADDRESS: ${VERIQORN_KB_SITE_ADDRESS:-:5174}
     volumes:
       - ./Caddyfile.rust-server:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
       - frontend
+      - kb-site
       - server
 
   postgres:

@@ -3,7 +3,6 @@ import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { KnowledgeChat } from '@/components/ai/knowledge-chat'
 import { ResultAiAnalysis } from '@/components/ai/result-ai-analysis'
 import { AiAnalysisSection } from '@/components/settings/ai-analysis-section'
 import { ApiError } from '@/lib/api'
@@ -168,46 +167,5 @@ describe('project permissions', () => {
 
     expect(container.textContent).toContain('Administrator access required')
     expect(api.get).not.toHaveBeenCalled()
-  })
-})
-
-describe('knowledge base chat', () => {
-  const stream = (...events: unknown[]) =>
-    new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''))
-
-  const ask = async (question: string) => {
-    await type(container.querySelector('textarea')!, question)
-    await click('Send')
-  }
-  const sent = (call: number) => JSON.parse(api.requestRaw.mock.calls[call][1].body as string) as unknown
-
-  beforeEach(async () => {
-    await render(createElement(KnowledgeChat, { article: 'payments', projectId: 'default' }))
-  })
-
-  it('sends the conversation and the open article with a question', async () => {
-    api.requestRaw.mockImplementation(async () => stream({ content: 'Once.', type: 'chunk' }, { type: 'done' }))
-    await ask('How are cards charged?')
-    await ask('And refunds?')
-
-    expect(api.requestRaw.mock.calls[0][0]).toBe('/api/v1/projects/default/kb/chat-streams')
-    expect(sent(1)).toEqual({
-      article: 'payments',
-      messages: [
-        { content: 'How are cards charged?', role: 'user' },
-        { content: 'Once.', role: 'assistant' },
-        { content: 'And refunds?', role: 'user' },
-      ],
-    })
-    expect(container.textContent).toContain('Once.')
-  })
-
-  it('shows the error of the server and keeps the question', async () => {
-    api.requestRaw.mockResolvedValue(stream({ message: 'LLM is not configured', type: 'error' }))
-    await ask('Why?')
-
-    expect(container.textContent).toContain('LLM is not configured')
-    expect(container.querySelector('textarea')!.value).toBe('Why?')
-    expect(container.querySelector('[data-testid="chat-message-user"]')).toBeNull()
   })
 })

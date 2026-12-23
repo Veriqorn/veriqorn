@@ -511,11 +511,16 @@ async fn a_question_is_answered_from_the_articles_of_its_project() {
     let shop = create(&server, &admin, "Shop").await;
     let other = create(&server, &admin, "Other").await;
     let viewer = member(&server, &admin, "kb-chat@example.test", &shop, "viewer").await;
-    let chat = kb(&shop, "chat-streams");
-    let question = json!({"messages": [{"role": "user", "content": "How are cards charged?"}]});
+    let conversation = server
+        .data("POST", "/api/v1/chat/conversations", &viewer, Value::Null)
+        .await;
+    let conversation = format!("/api/v1/chat/conversations/{}", conversation["id"]);
+    let chat = format!("{conversation}/message-streams");
+    let question =
+        |project: &str| json!({"content": "How are cards charged?", "projectId": project});
 
     let empty = server
-        .refusal("POST", &chat, &viewer, question.clone())
+        .refusal("POST", &chat, &viewer, question(&shop))
         .await;
     assert_eq!(empty, "409 KB_EMPTY");
     for (project, slug, content) in [
@@ -530,17 +535,16 @@ async fn a_question_is_answered_from_the_articles_of_its_project() {
         execute(&server, &sql).await;
     }
     // The project of somebody else stays closed.
-    let (status, _) = server
-        .call(
-            "POST",
-            &kb(&other, "chat-streams"),
-            &viewer,
-            question.clone(),
-        )
+    let closed = server
+        .refusal("POST", &chat, &viewer, question(&other))
         .await;
-    assert!(status.is_client_error(), "{status}");
+    assert_eq!(closed, "403 PROJECT_FORBIDDEN");
+    // A refused question is not stored.
+    let messages = format!("{conversation}/messages");
+    let stored = server.data("GET", &messages, &viewer, Value::Null).await;
+    assert_eq!(stored, json!([]));
 
-    let response = server.send("POST", &chat, &viewer, question).await;
+    let response = server.send("POST", &chat, &viewer, question(&shop)).await;
     assert_eq!(response.status(), 200);
     let mut events = response.into_body();
     let mut call = model.accept().await;
@@ -555,7 +559,9 @@ async fn a_question_is_answered_from_the_articles_of_its_project() {
     let first = event(next_event(&mut events).await);
     assert_eq!(first, json!({"type": "chunk", "content": "Once."}));
     call.done().await;
-    assert_eq!(event(next_event(&mut events).await)["type"], "done");
+    let done = event(next_event(&mut events).await);
+    assert_eq!(done["type"], "done");
+    assert_eq!(done["message"]["content"], "Once.");
     assert_eq!(next_event(&mut events).await, None);
 }
 

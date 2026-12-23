@@ -5,7 +5,7 @@
 //! text.
 
 mod articles;
-mod chat;
+pub(super) mod context;
 mod jobs;
 #[cfg(test)]
 mod tests;
@@ -49,7 +49,6 @@ pub fn routes() -> Routes {
         .get("/api/v1/projects/{projectId}/kb/categories", categories)
         .get("/api/v1/projects/{projectId}/kb/status", status)
         .post("/api/v1/projects/{projectId}/kb/generation-jobs", generate)
-        .post("/api/v1/projects/{projectId}/kb/chat-streams", chat::ask)
 }
 
 async fn list(

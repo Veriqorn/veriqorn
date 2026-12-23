@@ -16,7 +16,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { asNumber, asText, asTexts, errorMessage, getData, readSetting, writeSetting } from '@/features/ai/api'
 import { useKbGeneration } from '@/features/ai/use-kb-generation'
 import { isRecord } from '@/lib/api'
-import { encodeProjectId } from '@/lib/project-paths'
+import { env } from '@/lib/env'
 import { useRuntime } from '@/providers/runtime-provider'
 
 export function AutoIndexingSection({ isAdmin }: { isAdmin: boolean }) {
@@ -369,14 +369,12 @@ function KnowledgeBaseGenerate({ projectId }: { projectId: string }) {
           {running ? <LoaderCircle className="h-4 w-4 animate-spin" /> : null}
           {running ? 'Generating…' : 'Generate knowledge base'}
         </Button>
-        <Link
+        <a
           className="text-sm text-primary underline"
-          params={{ projectId: encodeProjectId(projectId) }}
-          search={{}}
-          to="/projects/$projectId/knowledge-base"
+          href={`${env.kbUrl}/articles?projectId=${encodeURIComponent(projectId)}`}
         >
           Open the knowledge base
-        </Link>
+        </a>
       </div>
     </div>
   )

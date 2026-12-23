@@ -70,9 +70,6 @@ const resolveShellMeta = (pathname: string, extensionTitle?: string) => {
   if (scopedPath === '/coverage') {
     return { eyebrow: null, title: 'Coverage' }
   }
-  if (scopedPath === '/knowledge-base') {
-    return { eyebrow: null, title: 'Knowledge Base' }
-  }
   if (/^\/launches\/[^/]+\/results$/.test(scopedPath)) {
     return { eyebrow: null, title: 'Test results' }
   }
@@ -103,8 +100,8 @@ const isNavigationItemActive = (pathname: string, itemId: string) => {
     return pathname.startsWith('/settings')
   }
 
-  if (itemId === 'coverage' || itemId === 'knowledge-base') {
-    return scopedPath === `/${itemId}`
+  if (itemId === 'coverage') {
+    return scopedPath === '/coverage'
   }
 
   return false
@@ -366,18 +363,32 @@ export function AppShell() {
                 )
               }
 
-              if (item.id === 'coverage' || item.id === 'knowledge-base') {
+              if (item.id === 'coverage') {
                 return (
                   <Link
                     className={linkClassName}
                     key={item.id}
                     params={{ projectId: encodeProjectId(currentProjectId) }}
                     title={showExpandedContent ? undefined : item.label}
-                    to={item.id === 'coverage' ? '/projects/$projectId/coverage' : '/projects/$projectId/knowledge-base'}
+                    to="/projects/$projectId/coverage"
                   >
                     <Icon className="h-4 w-4 shrink-0" />
                     {showExpandedContent ? <span>{item.label}</span> : null}
                   </Link>
+                )
+              }
+
+              if (item.id === 'knowledge-base') {
+                return (
+                  <a
+                    className={linkClassName}
+                    href={`${env.kbUrl}/articles?projectId=${encodeURIComponent(currentProjectId)}`}
+                    key={item.id}
+                    title={showExpandedContent ? undefined : item.label}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    {showExpandedContent ? <span>{item.label}</span> : null}
+                  </a>
                 )
               }
 

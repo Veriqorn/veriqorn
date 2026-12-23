@@ -244,7 +244,6 @@ pub const AI: &[ListedRoute] = &[
     done("GET", "/api/v1/projects/{projectId}/kb/articles"),
     done("GET", "/api/v1/projects/{projectId}/kb/articles/{slug}"),
     done("GET", "/api/v1/projects/{projectId}/kb/categories"),
-    done("POST", "/api/v1/projects/{projectId}/kb/chat-streams"),
     done("POST", "/api/v1/projects/{projectId}/kb/generation-jobs"),
     done("GET", "/api/v1/projects/{projectId}/kb/status"),
     // ai_coverage
@@ -372,7 +371,6 @@ mod tests {
         ("POST", "/api/v1/mcp/messages"),
         ("POST", "/mcp/message"),
         ("POST", "/api/v1/ai-analysis/chat/{testResultId}"),
-        ("POST", "/api/v1/projects/{projectId}/kb/chat-streams"),
         ("DELETE", "/api/v1/ai-analysis/chat/message/{messageId}"),
         // Questions, tests of connections and jobs with an end.
         ("POST", "/ai-analysis/connectors/test"),
@@ -484,7 +482,7 @@ mod tests {
 
     #[test]
     fn the_list_is_complete_and_has_no_duplicates() {
-        for (routes, count) in [(CORE, 155), (AI, 42)] {
+        for (routes, count) in [(CORE, 155), (AI, 41)] {
             let unique: BTreeSet<_> = routes.iter().map(|r| (r.method, r.path)).collect();
             assert_eq!((routes.len(), unique.len()), (count, count));
         }

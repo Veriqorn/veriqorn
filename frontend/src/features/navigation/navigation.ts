@@ -5,7 +5,6 @@ export interface SidebarNavigationItem {
   to?:
     | '/projects/$projectId/coverage'
     | '/projects/$projectId/dashboard'
-    | '/projects/$projectId/knowledge-base'
     | '/projects/$projectId/launches'
     | '/settings'
 }
@@ -33,7 +32,7 @@ export const sidebarNavigation: SidebarNavigationItem[] = [
     id: 'knowledge-base',
     icon: 'BookOpen',
     label: 'Knowledge Base',
-    to: '/projects/$projectId/knowledge-base',
+    // No `to`: the knowledge base is a site of its own.
   },
   {
     id: 'settings',

@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { Markdown } from '@/components/ai/markdown'
 import { parseFailureAnalysis, parseIndexJobs, percentOf, readSetting } from '@/features/ai/api'
-import { type ChatStreamEvent, createChatEventParser, readChatStream } from '@/features/ai/chat-stream'
 import {
   isLlmConfigured,
   repositoryProblem,
@@ -15,7 +14,6 @@ import {
   toRepositoryEntry,
   toRepositoryForms,
 } from '@/features/ai/settings-forms'
-import { excerpt } from '@/routes/project-knowledge-base'
 import { createApiClient } from '@/lib/api'
 
 const json = (body: unknown, status = 200) =>
@@ -115,26 +113,6 @@ describe('AI responses', () => {
     expect(parseFailureAnalysis({})).toBeNull()
     expect(parseFailureAnalysis({ summary: '```json\nbroken\n```' })?.summary).toBe('broken')
   })
-
-  it('reads chat events split at any place', () => {
-    const events: ChatStreamEvent[] = []
-    const push = createChatEventParser((event) => events.push(event))
-    const stream =
-      ': ping\r\n\r\ndata: {"type":"chunk","content":"Hel"}\r\n\r\ndata: broken\n\ndata: {"type":"chunk","content":"lo"}\n\ndata: {"type":"done"}\n\n'
-    for (const character of stream) push(character)
-
-    expect(events).toEqual([
-      { content: 'Hel', type: 'chunk' },
-      { content: 'lo', type: 'chunk' },
-      { type: 'done' },
-    ])
-  })
-
-  it('reports an answer that stops before its end', async () => {
-    const response = new Response('data: {"type":"chunk","content":"half"}\n\n')
-
-    await expect(readChatStream(response, () => {})).rejects.toThrow('before the answer was complete')
-  })
 })
 
 describe('generated text', () => {
@@ -159,10 +137,5 @@ describe('generated text', () => {
     expect(html).not.toContain('<img')
     expect(html).not.toContain('href="javascript:')
     expect(html).toContain('href="https://example.test"')
-  })
-
-  it('shortens an article to its first words', () => {
-    expect(excerpt('# Title\n\n## Purpose\nKeeps **orders**.\n\n```\ncode\n```')).toBe('Keeps orders.')
-    expect(excerpt('word '.repeat(100))).toHaveLength(181)
   })
 })

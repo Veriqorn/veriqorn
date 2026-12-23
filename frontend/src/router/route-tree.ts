@@ -6,7 +6,6 @@ import { loginRoute } from '@/routes/login'
 import { profileRoute } from '@/routes/profile'
 import { projectCoverageRoute } from '@/routes/project-coverage'
 import { projectDashboardRoute } from '@/routes/project-dashboard'
-import { projectKnowledgeBaseRoute } from '@/routes/project-knowledge-base'
 import { projectLaunchDetailRoute } from '@/routes/project-launch-detail'
 import { projectLaunchesRoute } from '@/routes/project-launches'
 import { projectLayoutRoute } from '@/routes/project-layout'
@@ -20,7 +19,6 @@ const projectRouteTree = projectLayoutRoute.addChildren([
   projectLaunchDetailRoute,
   projectTestResultsRoute,
   projectCoverageRoute,
-  projectKnowledgeBaseRoute,
 ])
 
 const authedRouteTree = authedRoute.addChildren([
