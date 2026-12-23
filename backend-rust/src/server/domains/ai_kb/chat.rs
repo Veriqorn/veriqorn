@@ -79,7 +79,9 @@ fn words(text: &str) -> HashSet<String> {
 }
 
 /// The articles for the prompt: the one that the user reads, then those that
-/// share the most words with the questions, as far as they fit.
+/// share the most words with the questions, as far as they fit. When the words
+/// find nothing, as with a question in another language, each article gets a
+/// part, so that none is left out.
 fn context(articles: &[Article], questions: &str, open: &str) -> String {
     let asked = words(questions);
     let mut ranked: Vec<_> = articles
@@ -104,9 +106,17 @@ fn context(articles: &[Article], questions: &str, open: &str) -> String {
         .map(|article| article.title.as_str())
         .collect();
     let mut text = format!("All articles: {}.", titles.join("; "));
+    let found = ranked.iter().any(|(_, score, _)| score.0 > 0);
     let mut left = CONTEXT;
-    for (_, _, article) in ranked {
-        let content = prefix(&article.content, ARTICLE_SHARE.min(left));
+    let mut waiting = ranked.len();
+    for (closed, _, article) in ranked {
+        let share = if found || !closed {
+            ARTICLE_SHARE
+        } else {
+            left / waiting
+        };
+        waiting -= 1;
+        let content = prefix(&article.content, share.min(left));
         if content.is_empty() {
             break;
         }
@@ -256,6 +266,10 @@ mod tests {
         let text = context(&articles, "word", "");
         assert!(text.len() < CONTEXT + 500, "{}", text.len());
         assert!(text.contains("=== a2 ===") && !text.contains("=== a3 ==="));
+        // Nothing to rank by, so every article is there.
+        let text = context(&articles, "?", "");
+        assert!(text.len() < CONTEXT + 500, "{}", text.len());
+        assert!(text.contains("=== a5 ==="), "{text}");
     }
 
     #[test]
