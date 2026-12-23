@@ -116,11 +116,11 @@ export function CoveragePage({ projectId }: { projectId: string }) {
           <p>
             No inventory yet.{' '}
             {access.canMaintain
-              ? 'Click Rebuild inventory to compute coverage from the last 10 runs.'
+              ? 'Index a repository of this project, then click Rebuild inventory.'
               : 'Ask a project maintainer to build it.'}
           </p>
           <p className="mt-2">
-            Test sources count as evidence once a repository of this project is indexed
+            The inventory is built from the indexed sources of the project
             {access.isAdmin ? (
               <>
                 {' '}
