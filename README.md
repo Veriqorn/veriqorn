@@ -30,7 +30,8 @@ The web interface is then at `http://localhost:8080` and the knowledge base site
 at `http://localhost:5174`.
 
 The [installation guide](deploy/RUST-SERVER.md) covers configuration, TLS,
-published images, taking over an existing installation, and the limits.
+published images (from v0.3.0), taking over an existing installation, and the
+limits. See the [release notes](docs/releases/v0.3.0.md) for what changed.
 
 The AI features need a language model that you choose: a local one or a provider
 with your own key. The server sends nothing to a host that you have not allowed.
