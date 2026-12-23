@@ -1,6 +1,4 @@
-# Static files of the web interface, without Bun: the `static` target of
-# ../Dockerfile. It does what ../server.js does in the other installations, so
-# keep the headers, the runtime settings and the fallback of both in step.
+# Serves the built files of the web interface in the image of ../Dockerfile.
 {
 	admin off
 	auto_https off

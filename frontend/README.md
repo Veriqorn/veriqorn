@@ -16,10 +16,8 @@ bun run check      # all of the above
 
 Oxlint is configured in [`.oxlintrc.json`](./.oxlintrc.json). Its configuration enables correctness checks and React Hooks validation.
 
-## Images
+## Image
 
-[`Dockerfile`](./Dockerfile) has two targets. The default one serves `dist` with
-[`server.js`](./server.js) on Bun. `--target static` serves the same build with
-Caddy, without Bun, for `deploy/compose.rust-server.yml`; its settings are in
-[`static/`](./static). A change of the headers, the runtime settings or the
-fallback belongs in both.
+[`Dockerfile`](./Dockerfile) builds `dist` and serves it with Caddy, for
+`deploy/compose.rust-server.yml`. The headers, the runtime settings and the
+fallback are in [`static/`](./static).

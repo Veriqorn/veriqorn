@@ -12,22 +12,6 @@ permissions:
 jobs:
   public-boundary:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:14-alpine
-        env:
-          POSTGRES_USER: dependency_test
-          POSTGRES_PASSWORD: dependency_test
-          POSTGRES_DB: dependency_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U dependency_test -d dependency_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      VERIQORN_TEST_DATABASE_URL: postgresql://dependency_test:dependency_test@localhost:5432/dependency_test
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,11 +34,8 @@ jobs:
       - name: Reject private implementation paths
         run: |
           forbidden=(
-            'backend/src/enterprise-staging'
             'frontend/src/enterprise-staging'
             'license-issuer'
-            'backend/extensions/enterprise-ai.manifest.json'
-            'backend/uploads'
             'test/test-results'
           )
           for path in "${forbidden[@]}"; do
@@ -91,23 +72,3 @@ jobs:
         run: |
           bun run audit
           bun run check
-
-      - name: Build Community images
-        run: |
-          docker build -f backend/Dockerfile -t veriqorn-backend:ci .
-          docker build -f frontend/Dockerfile -t veriqorn-frontend:ci .
-
-      - name: Inspect Community backend image boundary
-        run: |
-          docker run --rm --entrypoint sh veriqorn-backend:ci -c '
-            test ! -e /app/backend/src/enterprise-staging &&
-            test ! -e /app/backend/extensions/enterprise-ai.manifest.json &&
-            test ! -e /app/backend/uploads &&
-            test -f /app/backend/extensions/manifest.json
-          '
-
-      - name: Inspect Community frontend image boundary
-        run: |
-          docker run --rm --entrypoint sh veriqorn-frontend:ci -c '
-            test ! -e /app/dist/extensions/enterprise-ai
-          '

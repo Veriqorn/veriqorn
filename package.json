@@ -7,33 +7,20 @@
   "packageManager": "bun@1.4.4",
   "workspaces": [
     "frontend",
-    "backend",
     "packages/contracts",
     "packages/extension-sdk"
   ],
   "overrides": {
-    "fast-xml-builder": "1.3.1",
-    "fast-xml-parser": "5.12.1",
-    "postcss": "8.5.32",
-    "ws": "8.22.1",
-    "query-string": "10.0.0",
-    "stream-json": "3.8.0"
+    "postcss": "8.5.32"
   },
   "scripts": {
     "build:packages": "bun run --cwd packages/contracts build && bun run --cwd packages/extension-sdk build",
-    "check": "bun run test:update-agent && bun run build:packages && bun run check:backend && bun run check:frontend && bun run check:packages",
+    "check": "bun run build:packages && bun run check:frontend && bun run check:packages",
     "check:frontend": "bun run --cwd frontend check",
     "check:packages": "bun run typecheck:contracts && bun run typecheck:extension-sdk",
-    "test:backend": "bun run --cwd backend test",
-    "typecheck:backend": "bun run --cwd backend typecheck",
     "typecheck:contracts": "bun run --cwd packages/contracts typecheck",
     "typecheck:extension-sdk": "bun run --cwd packages/extension-sdk typecheck",
-    "audit": "bun audit && bun run --cwd kb-site audit",
-    "check:backend": "bun run --cwd backend check",
-    "test:update-agent": "node --test deploy/update-agent/test/update-helpers.test.mjs"
-  },
-  "patchedDependencies": {
-    "minio@8.0.7": "patches/minio@8.0.7.patch"
+    "audit": "bun audit && bun run --cwd kb-site audit"
   },
   "engines": {
     "node": ">=26.0.0",

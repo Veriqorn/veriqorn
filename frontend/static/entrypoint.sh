@@ -1,6 +1,6 @@
 #!/bin/sh
 # Reads the settings of the web interface that are chosen when the container
-# starts, then runs the command. The variables and defaults of ../server.js.
+# starts, then runs the command.
 set -eu
 
 # The first value that is not blank, without surrounding white space.

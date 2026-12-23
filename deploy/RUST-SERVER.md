@@ -1,9 +1,9 @@
-# Run Veriqorn on the Rust server
+# Run Veriqorn
 
-`compose.rust-server.yml` is a complete installation without the Bun backend:
-the Rust server, PostgreSQL 14, MinIO, the web interface, the knowledge base
-site and Caddy. It does not change `docker-compose.yml`. Do not confuse it with
-[the Rust migration candidate](RUST-MIGRATION.md), where Rust runs next to Bun.
+`compose.rust-server.yml` is a complete installation: the Rust server,
+PostgreSQL 14, MinIO, the web interface, the knowledge base site and Caddy.
+The earlier backend on Bun was removed after v0.3.0; see
+[Take over an installation of the Bun backend](#take-over-an-installation-of-the-bun-backend).
 
 ## Limits
 
@@ -13,12 +13,11 @@ site and Caddy. It does not change `docker-compose.yml`. Do not confuse it with
 - Compose builds the server and both sites from this repository unless you name [published images](#published-images). Keep the checkout either way:
   the Compose file and the proxy settings come from it. Bun is only the tool that
   builds the sites; no running container has it.
-- There is no update agent, so no updates from the web interface.
-  `update-agent/` belongs to `docker-compose.yml`: it pulls and verifies the
-  published `backend` and `frontend` images, which this installation does not
-  use. To update, back up the database, update the checkout and run
-  `up -d --build` again. Without `--build` Compose keeps the old images. With
-  published images, set the new tag, then `pull` and `up -d --no-build`.
+- There is no update agent, so no updates from the web interface. To update,
+  back up the database, update the checkout and run `up -d --build` again.
+  Without `--build` Compose keeps the old images. With published images, set
+  the new tag, then `pull` and `up -d --no-build`.
+- There is no script for an air-gapped bundle and no preflight check.
 - The object storage is [Silo](https://github.com/pgsty/silo), a maintained fork
   of MinIO, because MinIO no longer publishes its images on Docker Hub. An
   existing MinIO volume is used as it is; see
@@ -69,10 +68,9 @@ cosign verify \
 
 ## Web interface
 
-The `frontend` service is the `static` target of `../frontend/Dockerfile`: the
-built files and Caddy, which serves them on port 3000. Its container is
-read-only and keeps nothing. The settings in `../frontend/static` do what
-`../frontend/server.js` does in the other installations:
+The `frontend` service is `../frontend/Dockerfile`: the built files and Caddy,
+which serves them on port 3000. Its container is read-only and keeps nothing.
+The settings are in `../frontend/static`:
 
 - the security headers and the Content Security Policy, which allows the origin
   of `VERIQORN_PUBLIC_URL` in frames and connections;
@@ -81,9 +79,9 @@ read-only and keeps nothing. The settings in `../frontend/static` do what
 - `index.html` for every path that is not a file, and for names that start with
   a dot.
 
-Unlike `server.js`, it lets browsers keep the files under `/assets/`, whose
-names change with their content, and makes them check the other files again
-(`Cache-Control: no-cache`). It answers only `GET` and `HEAD`.
+Browsers keep the files under `/assets/`, whose names change with their content,
+and check the other files again (`Cache-Control: no-cache`). Only `GET` and
+`HEAD` are answered.
 
 ## Knowledge base site
 
@@ -158,6 +156,10 @@ The server changes the database of Bun in place. It must come from version
 0.2.10 or newer. The commands below assume the default `.env` and
 `docker-compose.yml`; add your other overlays and profiles to each old command.
 
+The files of the Bun installation are no longer in this repository; the last
+ones are at the tag `v0.3.0`. Run steps 1 and 2 before you update your checkout,
+which removes them.
+
 1. Find the time zone that Bun ran in, while it still runs. Its timestamps carry
    no zone, so a wrong answer moves all of them, and API keys expire hours too
    late or too early.
@@ -220,8 +222,15 @@ passed on. `GET /profile` without `/api/v1` is now the page of the web interface
 
 ## Return to Bun
 
+The Bun backend gets no more releases; v0.3.0 is its last one. To run it again,
+check out that tag next to your checkout and use its Compose file with your old
+`.env`:
+
 ```sh
 docker compose --env-file .env.rust -f compose.rust-server.yml down
+git worktree add ../../veriqorn-bun v0.3.0
+cp .env ../../veriqorn-bun/deploy/.env
+cd ../../veriqorn-bun/deploy
 docker compose up -d
 ```
 
@@ -230,5 +239,5 @@ docker compose up -d
 - Bun cannot read a credential that the Rust server saved. Enter the keys of the
   AI settings (language model, connectors, repositories) again.
 - To go back to the state before the takeover, set
-  `VERIQORN_POSTGRES_VOLUME=veriqorn-postgres-before-rust` in `.env` before you
-  start Bun. Everything that was written since is lost.
+  `VERIQORN_POSTGRES_VOLUME=veriqorn-postgres-before-rust` in the `.env` of that
+  directory before you start Bun. Everything that was written since is lost.

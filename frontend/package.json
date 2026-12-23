@@ -10,14 +10,12 @@
     "dev:3000": "vite --host 0.0.0.0 --port 3000 --strictPort",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "serve": "bun server.js",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint src test vite.config.ts vitest.config.ts",
     "test": "vitest",
     "test:run": "vitest run",
     "check": "bun run lint && bun run typecheck && bun run test:run && bun run build",
-    "check:strict": "bun run check",
-    "docker:build": "docker build -t veriqorn-frontend ."
+    "check:strict": "bun run check"
   },
   "dependencies": {
     "@veriqorn/extension-sdk": "workspace:*",

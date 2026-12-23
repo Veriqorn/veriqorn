@@ -10,14 +10,13 @@ Administrators can configure object storage under **Settings > Storage**.
    node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
    ```
 
-2. Set `VERIQORN_STORAGE_ENCRYPTION_KEY` in the backend environment (or the
-   deployment `.env`) and recreate the backend with the updated environment.
+2. Set `VERIQORN_STORAGE_ENCRYPTION_KEY` in the server environment (`.env.rust`
+   of the Compose installation) and recreate the server.
    The value must decode to exactly 32 bytes. Back it up separately from the
    database; saved credentials cannot be read without the same key.
-3. Apply backend migrations. The Compose deployment sets
+3. Let the server migrate the database. The Compose installation sets
    `BACKEND_RUN_MIGRATIONS=true`. Other deployments must run with that setting
-   when upgrading. The new nullable `storageConnectionId` column preserves
-   existing records and does not transfer any objects.
+   when upgrading. No objects are transferred.
 4. Create a private S3 bucket in the intended region. In Storage settings, add
    the name, region, bucket, optional prefix, access key, secret key, and (for
    temporary credentials) session token. Static credentials must remain valid;
@@ -67,24 +66,11 @@ The migration rollback refuses to drop `storageConnectionId` while attachments
 reference saved connections. Older application images do not understand those
 references; move such attachments back to legacy storage before downgrading.
 
-## Fresh deployment without bundled MinIO
+## Bundled MinIO
 
-Use Docker Compose 2.24.4 or later, copy `deploy/.env.example` to `.env`, fill
-the application secrets, and set the encryption key. Retain the template's
-MinIO variables for base-file interpolation, even though its services are
-disabled by the overlay. From `deploy/`, run:
-
-```sh
-docker compose -f docker-compose.yml -f compose.s3.yml up -d
-```
-
-This starts the application without a MinIO dependency. Before an administrator
-activates a connection, attachments are kept in PostgreSQL. The overlay is
-included in subsequent in-app updates.
-
-Do not apply the S3-only overlay to an existing MinIO installation until its
-referenced files have been migrated. Activating S3 in the UI does not stop the
-MinIO container or remove its volume.
+The Compose installation always starts its MinIO service. To keep new files
+elsewhere, add and activate a connection in Storage settings. Do not remove the
+MinIO service or its volume while attachments are stored there.
 
 ## API
 

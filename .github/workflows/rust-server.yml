@@ -1,8 +1,7 @@
 name: Rust server
 
 # Checks the Rust installation (deploy/compose.rust-server.yml) on every change
-# and publishes its three images on a release tag. The images of the Bun
-# installation are published by release-community.yml.
+# and publishes its three images on a release tag.
 
 on:
   pull_request:
@@ -150,11 +149,8 @@ jobs:
       - name: Reject private implementation paths
         run: |
           forbidden=(
-            'backend/src/enterprise-staging'
             'frontend/src/enterprise-staging'
             'license-issuer'
-            'backend/extensions/enterprise-ai.manifest.json'
-            'backend/uploads'
             'test/test-results'
           )
           for path in "${forbidden[@]}"; do
@@ -291,7 +287,6 @@ jobs:
           NAME: veriqorn-${{ matrix.image }}
         run: echo "IMAGE=$REGISTRY/${GITHUB_REPOSITORY_OWNER,,}/$NAME" >> "$GITHUB_ENV"
 
-      # The same tags as release-community.yml gives the Bun images.
       - name: Derive image tags
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -320,7 +315,7 @@ jobs:
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          # Version 2, so that the signatures look like those of the Bun images.
+          # Version 2, so that the signatures look like those of earlier releases.
           cosign-release: v2.6.6
 
       - name: Sign the published image

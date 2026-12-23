@@ -1,5 +1,4 @@
-# Veriqorn on the Rust server, without the Bun backend. A complete stack: use it
-# alone, not on top of docker-compose.yml. See RUST-SERVER.md.
+# The Veriqorn installation. See RUST-SERVER.md.
 #
 #   docker compose --env-file .env.rust -f compose.rust-server.yml up -d --build
 #
@@ -181,7 +180,6 @@ services:
       timeout: 5s
       retries: 10
 
-  # The same setup as in docker-compose.yml. Change both together.
   minio-init:
     image: pgsty/silo:RELEASE.2026-12-16T00-00-00Z@sha256:e4c99e238f95c277084ff4ea3d1767cda5cd53739d1405d86f5bb6cfa5022d8f
     restart: "no"
@@ -228,8 +226,8 @@ services:
         esac
 
 volumes:
-  # Not the names of docker-compose.yml: an installation of the Bun backend is
-  # taken over only when the operator names its volumes. See RUST-SERVER.md.
+  # Not the names of an installation of the Bun backend: one is taken over only
+  # when the operator names its volumes. See RUST-SERVER.md.
   postgres_data:
     name: ${VERIQORN_POSTGRES_VOLUME:-veriqorn-rust-postgres-data}
   minio_data:
