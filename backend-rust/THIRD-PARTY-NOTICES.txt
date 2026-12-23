@@ -1,4 +1,4 @@
-Third-party notices for veriqorn-rust-runs-reader and veriqorn-server
+Third-party notices for veriqorn-server
 Target: x86_64-unknown-linux-musl
 Generated from the offline Cargo.lock dependency graph. This is a source-level draft; compare it with the final image SBOM before release.
 Local Veriqorn code and its license are not included in this dependency inventory.
@@ -29915,7 +29915,7 @@ DEALINGS IN THE SOFTWARE.
 ----- END LICENSE-MIT -----
 
 ================================================================
-Embedded files: Playwright Trace Viewer (veriqorn-server only)
+Embedded files: Playwright Trace Viewer
 
 Third-party notices for the Playwright Trace Viewer in veriqorn-server
 (served under /trace-viewer)

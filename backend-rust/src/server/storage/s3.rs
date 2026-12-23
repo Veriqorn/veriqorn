@@ -116,7 +116,7 @@ impl Endpoint {
         }
     }
 
-    /// The form that `new URL(…).origin` has, which Bun stores.
+    /// The form that `new URL(…).origin` has, which Bun stored.
     pub fn origin(&self) -> String {
         let scheme = if self.tls { "https" } else { "http" };
         format!("{scheme}://{}", self.authority(&self.host))

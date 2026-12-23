@@ -1,17 +1,8 @@
-use super::{ApiError, AppState, constant_time_eq};
-use axum::{
-    Json,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
-};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio_postgres::{Error, GenericClient};
 
 /// A new run. `start_time` is an ISO time, and `time_zone` is the zone that the
 /// timestamp columns of the database are in.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct CreateRun {
     pub(crate) project_id: String,
     pub(crate) name: String,
@@ -21,48 +12,6 @@ pub struct CreateRun {
     pub(crate) branch: Option<String>,
     pub(crate) start_time: String,
     pub(crate) time_zone: String,
-}
-
-pub async fn create_run(
-    State(state): State<AppState>,
-    Path(project): Path<String>,
-    headers: HeaderMap,
-    Json(input): Json<CreateRun>,
-) -> Result<Json<Value>, ApiError> {
-    let expected = format!("Bearer {}", state.token);
-    let supplied = headers
-        .get(AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    if !constant_time_eq(supplied.as_bytes(), expected.as_bytes()) {
-        return Err(ApiError(
-            StatusCode::UNAUTHORIZED,
-            "UNAUTHORIZED",
-            "Internal authorization required".into(),
-        ));
-    }
-    if input.project_id != project {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "INVALID_PROJECT",
-            "Project does not match".into(),
-        ));
-    }
-    let writer = state.writer.as_ref().ok_or_else(|| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "WRITER_DISABLED",
-            "Writer is disabled".into(),
-        )
-    })?;
-    let id = insert_run(&**writer, &input).await.map_err(|_| {
-        ApiError(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INTERNAL_ERROR",
-            "Unable to create run".into(),
-        )
-    })?;
-    Ok(Json(json!({"projectId": project, "id": id})))
 }
 
 /// Starts a run and returns its id.
@@ -91,73 +40,6 @@ pub(crate) async fn insert_run(
         )
         .await?;
     Ok(row.get(0))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FinishRun {
-    project_id: String,
-    status: String,
-    end_time: String,
-    time_zone: String,
-}
-
-pub async fn finish_run(
-    State(state): State<AppState>,
-    Path((project, id)): Path<(String, i32)>,
-    headers: HeaderMap,
-    Json(input): Json<FinishRun>,
-) -> Result<Json<Value>, ApiError> {
-    let expected = format!("Bearer {}", state.token);
-    let supplied = headers
-        .get(AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    if !constant_time_eq(supplied.as_bytes(), expected.as_bytes()) {
-        return Err(ApiError(
-            StatusCode::UNAUTHORIZED,
-            "UNAUTHORIZED",
-            "Internal authorization required".into(),
-        ));
-    }
-    if input.project_id != project || !["completed", "failed"].contains(&input.status.as_str()) {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "RUN_VALIDATION",
-            "Invalid run update".into(),
-        ));
-    }
-    let writer = state.writer.as_ref().ok_or_else(|| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "WRITER_DISABLED",
-            "Writer is disabled".into(),
-        )
-    })?;
-    let finished = end_run(
-        &**writer,
-        &project,
-        id,
-        &input.status,
-        &input.end_time,
-        &input.time_zone,
-    )
-    .await
-    .map_err(|_| {
-        ApiError(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INTERNAL_ERROR",
-            "Unable to update run".into(),
-        )
-    })?;
-    if !finished {
-        return Err(ApiError(
-            StatusCode::NOT_FOUND,
-            "RUN_NOT_FOUND",
-            "Run not found".into(),
-        ));
-    }
-    Ok(Json(json!({"projectId": project, "id": id})))
 }
 
 /// Sets the final status and the end of a run. Returns `false` when the project

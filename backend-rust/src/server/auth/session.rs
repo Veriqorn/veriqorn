@@ -72,7 +72,7 @@ struct Claims<'a> {
     exp: u64,
 }
 
-/// Issues a token that the Bun backend also accepts.
+/// Issues a token in the format of the Bun backend.
 pub fn issue_token(
     state: &ServerState,
     user: &CurrentUser,
@@ -99,12 +99,11 @@ pub async fn authenticate(state: &ServerState, token: &str) -> Result<CurrentUse
     let account = if token.starts_with(API_KEY_PREFIX) {
         api_key_account(state, token).await?
     } else {
-        // An unsupported token was not issued by either backend.
         match state.sessions.verify(token, now_seconds()) {
-            Ok(Some((id, version))) => {
+            Some((id, version)) => {
                 session_users::fetch_session_user(&*state.db().await?, id, version).await?
             }
-            Ok(None) | Err(_) => None,
+            None => None,
         }
     };
     let account =

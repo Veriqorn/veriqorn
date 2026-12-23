@@ -20,7 +20,7 @@
 //! a browser keeps the worker of an earlier version, which cannot read a newer
 //! trace.
 //!
-//! Bun has the viewer at [`OLD`], and its worker stays in every browser that has
+//! Bun had the viewer at [`OLD`], and its worker stays in every browser that has
 //! opened a trace there. It would go on answering for that address. So the viewer
 //! has another one here, and the old address leads to it and removes the worker.
 

@@ -150,9 +150,9 @@ const BUILT_IN: &[(&str, &str)] = &[
 /// The repositories that the settings name for a project. A list of nothing but
 /// the sources of the platform itself is none, except for the system project.
 ///
-/// Bun reads only the setting of the project once it exists, and creates it by
+/// Bun read only the setting of the project once it existed, and created it by
 /// itself from the one that the settings page writes. So a later change on the
-/// page has no effect there. Here the setting that was changed last counts, see
+/// page had no effect there. Here the setting that was changed last counts, see
 /// [`choose`].
 pub async fn configured(state: &ServerState, project: &str) -> Result<Vec<Repository>, HttpError> {
     let sealer = Sealer::new(state);

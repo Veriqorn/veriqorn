@@ -25,7 +25,7 @@ try {
   }
 
   $sections = [System.Collections.Generic.List[string]]::new()
-  $sections.Add("Third-party notices for veriqorn-rust-runs-reader and veriqorn-server")
+  $sections.Add("Third-party notices for veriqorn-server")
   $sections.Add("Target: $TargetTriple")
   $sections.Add("Generated from the offline Cargo.lock dependency graph. This is a source-level draft; compare it with the final image SBOM before release.")
   $sections.Add("Local Veriqorn code and its license are not included in this dependency inventory.")
@@ -62,7 +62,7 @@ try {
 
   # Files of others that veriqorn-server embeds are not Cargo packages.
   $sections.Add("================================================================")
-  $sections.Add("Embedded files: Playwright Trace Viewer (veriqorn-server only)")
+  $sections.Add("Embedded files: Playwright Trace Viewer")
   $sections.Add("")
   $viewerNotices = Join-Path $PSScriptRoot "src/server/domains/trace_viewer/LICENSES.txt"
   $sections.Add([System.IO.File]::ReadAllText($viewerNotices))

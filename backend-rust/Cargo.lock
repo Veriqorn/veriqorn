@@ -1598,7 +1598,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "veriqorn-rust-runs-reader"
+name = "veriqorn-server"
 version = "0.1.0"
 dependencies = [
  "axum",

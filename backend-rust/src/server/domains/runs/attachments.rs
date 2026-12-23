@@ -3,7 +3,7 @@
 use super::{not_found, run_id, trace};
 use crate::{
     run_reads,
-    run_results::{self, AttachmentTables, StoredContent},
+    run_results::{self, StoredContent},
     server::{
         auth::ProjectViewer,
         error::HttpError,
@@ -65,8 +65,7 @@ pub async fn find(
     id: &str,
 ) -> Result<Option<Attachment>, HttpError> {
     let db = state.db().await?;
-    let tables = AttachmentTables::ALL;
-    let found = run_results::fetch_attachment(&**db, tables, project, run_id, id, i32::MAX).await?;
+    let found = run_results::fetch_attachment(&**db, project, run_id, id).await?;
     let Some(found) = found else {
         return Ok(None);
     };

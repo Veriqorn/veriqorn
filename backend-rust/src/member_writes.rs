@@ -1,11 +1,4 @@
-use crate::{ApiError, AppState, require_internal_token};
-use axum::{
-    Json,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode},
-};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio_postgres::{Error, GenericClient};
 
 const ACTOR_PERMISSIONS: &str = r#"
@@ -18,73 +11,6 @@ WITH permissions AS MATERIALIZED (
     WHERE account.id = $3
 )
 "#;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum MembershipRole {
-    Owner,
-    Maintainer,
-    Viewer,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Assignment {
-    actor_id: i32,
-    user_id: i32,
-    project_role: MembershipRole,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Removal {
-    actor_id: i32,
-    user_id: i32,
-}
-
-fn writer(state: &AppState) -> Result<&tokio_postgres::Client, ApiError> {
-    state.writer.as_deref().ok_or_else(|| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "RUST_WRITES_DISABLED",
-            "Rust writes are disabled".into(),
-        )
-    })
-}
-
-fn write_failed(_: tokio_postgres::Error) -> ApiError {
-    ApiError(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "MEMBERSHIP_WRITE_FAILED",
-        "Unable to modify project membership".into(),
-    )
-}
-
-pub(super) async fn assign(
-    State(state): State<AppState>,
-    Path(project): Path<String>,
-    headers: HeaderMap,
-    Json(input): Json<Assignment>,
-) -> Result<Json<Value>, ApiError> {
-    require_internal_token(&state.token, &headers)?;
-    let role = match input.project_role {
-        MembershipRole::Owner => "owner",
-        MembershipRole::Maintainer => "maintainer",
-        MembershipRole::Viewer => "viewer",
-    };
-    let (outcome, member) = save_member(
-        writer(&state)?,
-        &project,
-        input.actor_id,
-        input.user_id,
-        role,
-    )
-    .await
-    .map_err(write_failed)?;
-    Ok(Json(
-        json!({"projectId": project, "userId": input.user_id, "outcome": outcome, "member": member}),
-    ))
-}
 
 /// Adds a member or changes the role, with the actor's rights checked in the
 /// same statement. The outcome is `saved`, `forbidden` or `user_not_found`.
@@ -124,21 +50,6 @@ pub(crate) async fn save_member(
         .query_one(&sql, &[&project, &user_id, &actor_id, &role])
         .await?;
     Ok((row.get(0), row.get(1)))
-}
-
-pub(super) async fn remove(
-    State(state): State<AppState>,
-    Path(project): Path<String>,
-    headers: HeaderMap,
-    Json(input): Json<Removal>,
-) -> Result<Json<Value>, ApiError> {
-    require_internal_token(&state.token, &headers)?;
-    let outcome = delete_member(writer(&state)?, &project, input.actor_id, input.user_id)
-        .await
-        .map_err(write_failed)?;
-    Ok(Json(
-        json!({"projectId": project, "userId": input.user_id, "outcome": outcome}),
-    ))
 }
 
 /// Removes a member, with the actor's rights checked in the same statement.

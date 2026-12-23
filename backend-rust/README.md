@@ -1,11 +1,11 @@
 # Veriqorn backend in Rust
 
-One crate, two programs:
+`veriqorn-server` is the API server of Veriqorn. See
+`../deploy/RUST-SERVER.md` for the installation.
 
-- `veriqorn-server` is the public API server of Veriqorn. See
-  `../deploy/RUST-SERVER.md` for the installation.
-- `veriqorn-rust-runs-reader` is the internal sidecar that the Bun backend can
-  call. See `../deploy/RUST-MIGRATION.md`. It goes away together with Bun.
+It replaces the Bun backend, whose last version is the tag `v0.3.0`. An
+installation of it is [taken over](#take-over-a-database-of-the-bun-backend) with
+its database.
 
 ## Run the server
 
@@ -107,9 +107,9 @@ Everything of the server is in `src/server/`.
 | `schema/` | SQL migrations |
 | `testing.rs` | A real server and database for tests |
 
-The flat modules in `src/` hold the logic of the sidecar. When a handler needs a
-query or a calculation that is there, move it out of the sidecar handler into a
-function and call it from both. Do not copy it.
+The flat modules in `src/` hold queries and calculations without HTTP, which the
+handlers call. `index_catalog.rs` is built for tests only: it checks that the
+stored source index keeps its format.
 
 ## Add a route
 
@@ -196,7 +196,7 @@ The viewer is built into the binary, from `domains/trace_viewer/`. A reverse
 proxy must send `/trace-viewer` and `/playwright-trace-viewer` to this server, as
 it does `/api`.
 
-The second address is the one that Bun has. A browser that has opened a trace
+The second address is the one that Bun had. A browser that has opened a trace
 there keeps the service worker of that viewer, without the changes below, and it
 would show the first traces after the change to this server. So the viewer has a
 new address. The old one leads to it, and gives the browser a worker that removes
@@ -573,8 +573,8 @@ connection, and the caller checks the role in the transaction first.
 | --- | --- |
 | `run_writes::insert_run` | A run with the status `running` |
 | `result_writes::insert_result` | A result |
-| `result_writes::insert_step` | A step. The parent must be there already, and steps of one result go in the order of the report |
-| `result_writes::insert_attachment` | A file of a result, or of one of its steps |
+| `result_writes::insert_step_with` | A step. The parent must be there already, and steps of one result go in the order of the report |
+| `result_writes::insert_attachment_with` | A file of a result, or of one of its steps |
 | `test_case_ids::observe` | The number of a test case that a report names. Returns the test that owns it |
 | `domains::runs::end` | The end of a run, completed or failed |
 
@@ -741,9 +741,9 @@ changes no other data. It stops, and leaves the database as it was, when
 
 The message names the object. Repair it and start again.
 
-Bun still works with a database that was created or taken over. Run it with
-`TZ=UTC` then. Use the sidecar of this version with it: an older one cannot
-change the default project any more.
+The Bun backend of the tag `v0.3.0` still works with a database that was created
+or taken over. Run it with `TZ=UTC` then. If it uses the sidecar, take the one of
+the same tag: an older one cannot change the default project any more.
 
 ## Checks
 

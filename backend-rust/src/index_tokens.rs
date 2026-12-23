@@ -1,10 +1,3 @@
-use crate::{ApiError, ComputeState, require_internal_token};
-use axum::{
-    Json,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-};
-
 fn is_stopword(word: &str) -> bool {
     matches!(
         word,
@@ -79,22 +72,6 @@ pub(crate) fn tokenize(piece: &str) -> Vec<String> {
         output.extend(parts);
     }
     output
-}
-
-pub(super) async fn tokenize_chunks(
-    State(state): State<ComputeState>,
-    headers: HeaderMap,
-    Json(pieces): Json<Vec<String>>,
-) -> Result<Json<Vec<Vec<String>>>, ApiError> {
-    require_internal_token(&state.token, &headers)?;
-    if pieces.len() > 160 || pieces.iter().map(String::len).sum::<usize>() > 256 * 1024 {
-        return Err(ApiError(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "INDEX_TOKEN_BATCH_TOO_LARGE",
-            "Index token batch exceeds the supported size".into(),
-        ));
-    }
-    Ok(Json(pieces.iter().map(|piece| tokenize(piece)).collect()))
 }
 
 #[cfg(test)]

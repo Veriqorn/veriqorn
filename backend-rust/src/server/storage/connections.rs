@@ -1,5 +1,5 @@
 //! The storage connections that administrators add. They live in one row of
-//! `settings` as JSON. The Bun backend reads and writes the same row.
+//! `settings` as JSON, in the row and the format of the Bun backend.
 
 use super::{
     SETTINGS_KEY, Storage,
@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 /// The id of the MinIO that is installed together with the server.
 pub const INSTALLATION_ID: &str = "legacy-minio";
-/// Bun takes the same lock before it changes the row.
+/// Every change of the row takes this lock.
 const LOCK: i64 = 1_763_800_000;
 
 /// What the API shows of a connection.
@@ -136,8 +136,7 @@ async fn read(db: &impl GenericClient, storage: &Storage) -> Result<Connections,
     }
 }
 
-/// Changes the connections. Concurrent changes, also those of Bun, wait for each
-/// other. The transaction checks again that `admin` still is one. An error leaves
+/// Changes the connections. Concurrent changes wait for each other. The transaction checks again that `admin` still is one. An error leaves
 /// the row as it was.
 pub async fn change<T>(
     state: &ServerState,
@@ -166,7 +165,7 @@ pub async fn change<T>(
     Ok(result)
 }
 
-/// The encrypted part of a connection, as Bun writes it.
+/// The encrypted part of a connection, as Bun wrote it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Secrets {
@@ -324,7 +323,7 @@ mod tests {
         let s3 = bun.client(&row.connections[1]).unwrap();
         assert!(s3.virtual_host && s3.credentials.session_token.is_none());
 
-        // The row keeps its shape, so Bun can read it again.
+        // The row keeps its shape.
         let original: serde_json::Value = serde_json::from_str(BUN_ROW).unwrap();
         assert_eq!(serde_json::to_value(&row).unwrap(), original);
 

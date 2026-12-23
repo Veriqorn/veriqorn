@@ -1,9 +1,9 @@
 //! Every public route of the server, and whether it is written already.
 //!
-//! The list was taken from the code: [`CORE`] from the route registry of the Bun
-//! app (`backend/bench/report-api-surface.ts`), [`AI`] from the routers of its AI
-//! extension. The address `/trace-viewer` is new. Change `todo` to `done` together with the route. The tests below
-//! compare the marks with the routes that are really registered.
+//! The list was taken from the code of the Bun backend: [`CORE`] from the route
+//! registry of its app, [`AI`] from the routers of its AI extension. The address
+//! `/trace-viewer` is new. Change `todo` to `done` together with the route. The
+//! tests below compare the marks with the routes that are really registered.
 
 pub enum Status {
     Done,

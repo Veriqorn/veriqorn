@@ -5,7 +5,7 @@
 //! an answer leaves the server.
 //!
 //! This is the transport HTTP+SSE of the protocol version 2024-11-05, the one that
-//! Bun has. A client opens the stream and posts to the address that the stream
+//! Bun had. A client opens the stream and posts to the address that the stream
 //! names, without a change. So this address carries the project of the stream.
 
 use crate::server::{

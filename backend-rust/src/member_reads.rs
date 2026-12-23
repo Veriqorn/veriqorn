@@ -1,35 +1,5 @@
-use crate::{ApiError, AppState, require_internal_token};
-use axum::{
-    Json,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode},
-};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio_postgres::{Client, Error};
-
-pub(super) async fn list(
-    State(state): State<AppState>,
-    Path(project): Path<String>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    require_internal_token(&state.token, &headers)?;
-    let _permit = state.read_slots.try_acquire().map_err(|_| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "RUST_BUSY",
-            "Rust read capacity is full".into(),
-        )
-    })?;
-    let members = fetch_members(&state.db, &project).await.map_err(|_| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "MEMBERSHIP_READ_UNAVAILABLE",
-            "Unable to list project members".into(),
-        )
-    })?;
-    Ok(Json(json!({"projectId": project, "members": members})))
-}
 
 /// Lists project members, oldest membership first.
 pub(crate) async fn fetch_members(client: &Client, project: &str) -> Result<Value, Error> {
@@ -46,47 +16,6 @@ pub(crate) async fn fetch_members(client: &Client, project: &str) -> Result<Valu
         ) AS members
     "#, &[&project]).await?;
     Ok(row.get(0))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct UserAccessRequest {
-    actor_id: i32,
-    user_id: Option<i32>,
-}
-
-pub(super) async fn list_user_access(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<UserAccessRequest>,
-) -> Result<Json<Value>, ApiError> {
-    require_internal_token(&state.token, &headers)?;
-    let _permit = state.read_slots.try_acquire().map_err(|_| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "RUST_BUSY",
-            "Rust read capacity is full".into(),
-        )
-    })?;
-    let users = fetch_user_access(&state.db, request.actor_id, request.user_id)
-        .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "MEMBERSHIP_READ_UNAVAILABLE",
-                "Unable to list user project access".into(),
-            )
-        })?
-        .ok_or_else(|| {
-            ApiError(
-                StatusCode::FORBIDDEN,
-                "ADMIN_REQUIRED",
-                "Administrator access required".into(),
-            )
-        })?;
-    Ok(Json(
-        json!({"actorId": request.actor_id, "userId": request.user_id, "users": users}),
-    ))
 }
 
 /// Lists accounts with their memberships, or `None` when the actor is not a

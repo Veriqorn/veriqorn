@@ -244,7 +244,6 @@ impl Delivery<'_> {
     fn summary(&self) -> Value {
         let stats = &self.run["stats"];
         let (title, message) = message_text(&MessageInput {
-            project_id: self.project.into(),
             event: self.event.into(),
             name: self.text("name").into(),
             status: self.text("status").into(),

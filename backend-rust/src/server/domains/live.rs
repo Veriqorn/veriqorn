@@ -4,7 +4,7 @@
 //! The server sends one text message per event, see [`RunEvent::message`], and
 //! expects none. A connection watches every project of its user, so it has
 //! nothing to subscribe to. The `subscribeToTestRun` messages that the Bun
-//! backend accepts never filtered anything, so they are ignored.
+//! backend accepted never filtered anything, so they are ignored.
 //!
 //! The session cookie comes with the handshake of every page, so the handshake
 //! is refused to pages of other sites. Access is read from the database again

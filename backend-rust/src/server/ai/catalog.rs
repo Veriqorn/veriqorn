@@ -1,6 +1,6 @@
 //! The index of a project: the text of its indexed source files.
 //!
-//! It is stored where the Bun backend keeps it, in two settings that change
+//! It is stored where the Bun backend kept it, in two settings that change
 //! together. `aiAnalysisIndexCatalogFull:<project>` holds the files, cut into
 //! chunks that overlap, and `aiAnalysisIndexCatalog:<project>` a summary. In
 //! memory the chunks are whole files again.
@@ -200,7 +200,7 @@ impl Catalog {
         self
     }
 
-    /// The value of the full setting. Bun and its sidecar demand every field.
+    /// The value of the full setting. Every field is written, as Bun required.
     fn to_json(&self) -> Result<String, HttpError> {
         let mut raw = format!(
             r#"{{"generatedAt":{},"repositoryIds":{},"chunks":["#,
@@ -456,7 +456,7 @@ pub async fn publish(
         // This also locks the job, so it cannot be taken over until the commit.
         jobs::complete(&transaction, claim, count, message).await?;
     }
-    // The same lock as in the sidecar and in Bun.
+    // Both settings change under one lock of the project.
     let lock = format!("veriqorn/ai-index-catalog-pair:{project}");
     transaction
         .execute(
@@ -508,7 +508,7 @@ mod tests {
             files: vec![file("src/a.rs", &long), file("src/b.rs", "fn main() {}\n")],
         };
         let raw = catalog.to_json().unwrap();
-        assert!(crate::index_catalog::validate_catalog("full", &raw).is_ok());
+        assert!(crate::index_catalog::validate_catalog("full", &raw));
         let read = Catalog::parse(&raw).unwrap();
         assert_eq!(read.files, catalog.files);
         assert_eq!(read.repository_ids, catalog.repository_ids);

@@ -1,10 +1,3 @@
-use super::{ApiError, AppState};
-use axum::{
-    Json,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode},
-};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_postgres::GenericClient;
 
@@ -30,35 +23,6 @@ pub(crate) async fn latest(
     Ok(row.map(|row| row.get(0)))
 }
 
-pub(super) async fn latest_failure_analysis(
-    State(state): State<AppState>,
-    Path((project, requested_run_id, result_id)): Path<(String, String, String)>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    let run_id = super::run_results::authenticate_read(&state, &headers, &requested_run_id)?;
-    let _permit = state.read_slots.try_acquire().map_err(|_| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "RUST_BUSY",
-            "Rust read capacity is full".into(),
-        )
-    })?;
-    let analysis = latest(state.db.as_ref(), &project, run_id, &result_id)
-        .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "AI_READ_UNAVAILABLE",
-                "Unable to read stored failure analysis".into(),
-            )
-        })?;
-    Ok(Json(
-        json!({"projectId": project, "runId": run_id, "resultId": result_id, "analysis": analysis}),
-    ))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct StoredFailureAnalysis {
     pub(crate) allure_id: Option<String>,
     pub(crate) summary: String,
@@ -92,39 +56,4 @@ pub(crate) async fn store(
           &evidence, &warnings, &input.model,
     ]).await?;
     Ok(row.map(|row| row.get(0)))
-}
-
-pub(super) async fn save_failure_analysis(
-    State(state): State<AppState>,
-    Path((project, requested_run_id, result_id)): Path<(String, String, String)>,
-    headers: HeaderMap,
-    Json(input): Json<StoredFailureAnalysis>,
-) -> Result<Json<Value>, ApiError> {
-    let run_id = super::run_results::authenticate_read(&state, &headers, &requested_run_id)?;
-    let writer = state.writer.as_ref().ok_or_else(|| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "RUST_WRITES_DISABLED",
-            "Rust writes are disabled".into(),
-        )
-    })?;
-    let id = store(writer.as_ref(), &project, run_id, &result_id, &input)
-        .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "AI_WRITE_FAILED",
-                "Unable to store failure analysis".into(),
-            )
-        })?
-        .ok_or_else(|| {
-            ApiError(
-                StatusCode::NOT_FOUND,
-                "TEST_RESULT_NOT_FOUND",
-                "Test result not found".into(),
-            )
-        })?;
-    Ok(Json(
-        json!({"projectId": project, "runId": run_id, "resultId": result_id, "id": id}),
-    ))
 }

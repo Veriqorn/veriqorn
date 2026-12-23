@@ -323,7 +323,7 @@ async fn publish(
             $3::text::timestamptz AT TIME ZONE 'UTC', $3::text, metadata
         FROM jsonb_to_recordset($2) AS article (
             slug text, title text, content text, category text, "order" integer, metadata jsonb)"#;
-    // Bun writes the time of the index, which is also its version.
+    // The time of the index, which is also its version, as Bun wrote it.
     let version = &catalog.generated_at;
     transaction.execute(sql, &[project, &rows, version]).await?;
     let sql = r#"UPDATE public.kb_generation_job SET

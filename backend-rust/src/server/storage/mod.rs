@@ -225,7 +225,7 @@ impl Saved {
     }
 }
 
-/// The content columns of the row that [`crate::result_writes::insert_attachment`]
+/// The content columns of the row that [`crate::result_writes::insert_attachment_with`]
 /// writes.
 impl<'a> From<&'a Saved> for AttachmentContent<'a> {
     fn from(saved: &'a Saved) -> Self {

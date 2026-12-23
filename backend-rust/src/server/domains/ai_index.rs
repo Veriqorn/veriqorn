@@ -302,13 +302,13 @@ mod tests {
         let catalog = ai.get("/ai-analysis/index/catalog").await;
         assert_eq!(catalog["files"], json!(["src/cart.ts", "src/money.ts"]));
         assert_eq!(catalog["repositoryIds"], json!(["app", "lib"]));
-        // Bun and the sidecar can read the same index.
+        // The index keeps the format that Bun wrote.
         for (kind, key) in [
             ("full", "aiAnalysisIndexCatalogFull:default"),
             ("summary", "aiAnalysisIndexCatalog:default"),
         ] {
             let raw = ai.stored(key).await;
-            assert!(crate::index_catalog::validate_catalog(kind, &raw).is_ok());
+            assert!(crate::index_catalog::validate_catalog(kind, &raw));
         }
 
         // One repository is read again, the other one keeps its files, also

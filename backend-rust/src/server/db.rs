@@ -12,7 +12,7 @@ use tokio_rustls::rustls::{
     pki_types::{CertificateDer, pem::PemObject},
 };
 
-/// The default of the `pg` driver that Bun uses.
+/// The default of the `pg` driver that Bun used.
 const MAX_CONNECTIONS: usize = 10;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -81,7 +81,7 @@ pub(super) fn trusted_roots(ca_file: Option<&Path>) -> Result<RootCertStore, Box
     Ok(roots)
 }
 
-/// Reads a connection URL the way Bun does: the last `@` ends the credentials,
+/// Reads a connection URL the way Bun did: the last `@` ends the credentials,
 /// so an unescaped password keeps working, and unknown parameters are ignored.
 fn parse_url(url: &str) -> Result<Config, &'static str> {
     const INVALID: &str = "DATABASE_URL must look like postgresql://user:password@host:5432/name";

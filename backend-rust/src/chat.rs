@@ -1,23 +1,5 @@
-use crate::{ApiError, AppState, require_internal_token};
-use axum::{
-    Json,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode},
-};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio_postgres::{Error, GenericClient};
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Request {
-    user_id: i32,
-    id: Option<i32>,
-    project_id: Option<i32>,
-    title: Option<String>,
-    role: Option<String>,
-    content: Option<String>,
-}
 
 /// The newest messages of a conversation that are read at once. A conversation is
 /// full when it has as many.
@@ -31,8 +13,7 @@ const MAX_CONVERSATIONS: i64 = 1000;
 /// bytes of text, the oldest first.
 const MESSAGES: &str = r#"COALESCE((SELECT json_agg(m ORDER BY m."createdAt" ASC, m.id ASC) FROM public.chat_message m JOIN (SELECT id, row_number() OVER newest AS number, sum(octet_length(content)) OVER newest AS size FROM public.chat_message WHERE "conversationId" = c.id WINDOW newest AS (ORDER BY "createdAt" DESC, id DESC)) AS kept ON kept.id = m.id WHERE kept.number <= $3 AND kept.size <= $4), '[]'::json)"#;
 
-/// One operation on the conversations of a user. The sidecar and the public
-/// server both run their statements through [`run`].
+/// One operation on the conversations of a user, for [`run`].
 #[derive(Clone, Copy)]
 pub(crate) enum Operation<'a> {
     List,
@@ -120,88 +101,4 @@ pub(crate) async fn run(
         }
     };
     Ok(row.map(|row| row.get(0)))
-}
-
-pub(super) async fn execute(
-    State(state): State<AppState>,
-    Path(action): Path<String>,
-    headers: HeaderMap,
-    Json(input): Json<Request>,
-) -> Result<Json<Value>, ApiError> {
-    require_internal_token(&state.token, &headers)?;
-    if input.user_id <= 0 {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "CHAT_VALIDATION",
-            "Invalid user".into(),
-        ));
-    }
-    let write = matches!(
-        action.as_str(),
-        "create" | "delete" | "title" | "add-message" | "delete-message"
-    );
-    let db = if write {
-        state.writer.as_deref().ok_or_else(|| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "RUST_WRITES_DISABLED",
-                "Rust writes are disabled".into(),
-            )
-        })?
-    } else {
-        &state.db
-    };
-    let id = input.id.unwrap_or(0);
-    let operation = match action.as_str() {
-        "list" => Operation::List,
-        "get" => Operation::Get(id),
-        "messages" => Operation::Messages(id),
-        "create" => Operation::Create(input.project_id),
-        "delete" => Operation::Delete(id),
-        "title" => Operation::Title(id, input.title.as_deref()),
-        "add-message" => Operation::AddMessage {
-            conversation: id,
-            role: input.role.as_deref(),
-            content: input.content.as_deref(),
-        },
-        "delete-message" => Operation::DeleteMessage(id),
-        _ => {
-            return Err(ApiError(
-                StatusCode::NOT_FOUND,
-                "NOT_FOUND",
-                "Unknown chat operation".into(),
-            ));
-        }
-    };
-    let result = run(db, input.user_id, operation).await.map_err(|_| {
-        ApiError(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "CHAT_STORAGE_FAILED",
-            "Chat storage failed".into(),
-        )
-    })?;
-    let value: Value = result.ok_or_else(|| {
-        ApiError(
-            StatusCode::NOT_FOUND,
-            "CONVERSATION_NOT_FOUND",
-            "Conversation not found".into(),
-        )
-    })?;
-    if action == "delete-message" {
-        if value["exists"] == false {
-            return Err(ApiError(
-                StatusCode::NOT_FOUND,
-                "MESSAGE_NOT_FOUND",
-                "Message not found".into(),
-            ));
-        }
-        if value["deleted"] == false {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "FORBIDDEN",
-                "Access denied".into(),
-            ));
-        }
-    }
-    Ok(Json(json!({"result": value})))
 }

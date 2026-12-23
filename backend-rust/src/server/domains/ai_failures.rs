@@ -572,9 +572,6 @@ async fn ask(
     };
     config.temperature = Some(0.2);
     let prompt = failure_synthesis::prompt(&PromptInput {
-        project_id: String::new(),
-        test_run_id: 0,
-        result_id: String::new(),
         test_name: prefix(&failure.test_name, 2000).to_owned(),
         failure_message: prefix(&failure.message, 2000).to_owned(),
         stack_trace: prefix(&failure.stack_trace, 4000).to_owned(),

@@ -3,16 +3,13 @@
 //! The caller has no account. It proves with a shared secret that it is the
 //! configured host, so the secret is checked before anything else happens.
 
-use crate::{
-    constant_time_eq,
-    server::{
-        ai::{auto_index, read_setting, write_setting},
-        auth::{CurrentUser, confirm_admin},
-        error::HttpError,
-        http::{Reply, ok},
-        routes::Routes,
-        state::ServerState,
-    },
+use crate::server::{
+    ai::{auto_index, read_setting, write_setting},
+    auth::{CurrentUser, confirm_admin},
+    error::HttpError,
+    http::{Reply, ok},
+    routes::Routes,
+    state::ServerState,
 };
 use axum::{
     extract::{Request, State},
@@ -109,6 +106,17 @@ async fn accept(
         "indexJobId": job.id,
         "indexingStatus": job.status,
     })))
+}
+
+/// Compares a supplied secret in a time that depends only on its length.
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right)
+        .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
+        == 0
 }
 
 /// The signature of the body as it was sent. The body is not kept in memory.

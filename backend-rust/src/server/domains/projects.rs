@@ -110,7 +110,6 @@ async fn create(
     let changes = Changes::read(&body, true)?;
     let name = changes.name.unwrap_or_default();
     let request = CreateProject {
-        actor_id: admin.id,
         id: Uuid::new_v4().to_string(),
         key: changes.key.unwrap_or_else(|| name.clone()),
         name,

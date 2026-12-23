@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(outcomes[1], "up to date");
     }
 
-    /// The database as the current Bun release leaves it.
+    /// The database as the last Bun release left it.
     async fn bun_database() -> (TestDatabase, Connection) {
         let database = TestDatabase::create().await;
         let db = database.db().await;
@@ -706,7 +706,7 @@ mod tests {
             let refused = db.batch_execute(stray).await.unwrap_err();
             assert_eq!(refused.code(), Some(&SqlState::FOREIGN_KEY_VIOLATION));
         }
-        // What Bun writes still passes, and one project goes without the other.
+        // What Bun wrote still passes, and one project goes without the other.
         db.batch_execute(&STRAY_ATTACHMENT.replace("a2", "a1"))
             .await
             .unwrap();

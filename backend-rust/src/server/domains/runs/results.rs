@@ -6,7 +6,7 @@ use super::{
     trace::{TraceLinks, public_base_url},
 };
 use crate::{
-    run_results::{self, AttachmentTables},
+    run_results,
     server::{
         auth::{CurrentUser, ProjectViewer},
         error::HttpError,
@@ -65,7 +65,7 @@ pub async fn page(
 ) -> Result<Reply, HttpError> {
     let run = run_id(run)?;
     let db = state.db().await?;
-    let snapshot = run_results::fetch_snapshot(&**db, AttachmentTables::ALL, project, run)
+    let snapshot = run_results::fetch_snapshot(&**db, project, run)
         .await?
         .ok_or_else(|| not_found(run))?;
     drop(db);

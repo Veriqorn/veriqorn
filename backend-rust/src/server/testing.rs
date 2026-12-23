@@ -42,8 +42,6 @@ const URL_VARIABLE: &str = "VERIQORN_TEST_DATABASE_URL";
 /// A database of its own for one test. It is empty at first.
 pub struct TestDatabase {
     server_url: String,
-    /// The connection URL of this database.
-    pub url: String,
     name: String,
     pub pool: Pool,
 }
@@ -62,7 +60,6 @@ impl TestDatabase {
         Self {
             pool: db::create_pool(&config(&url, &[]).database).unwrap(),
             server_url,
-            url,
             name,
         }
     }

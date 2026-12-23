@@ -5,8 +5,8 @@
 use super::*;
 use crate::{
     result_writes::{
-        AttachmentContent, NewAttachment, ResultInput, StepInput, insert_attachment, insert_result,
-        insert_step,
+        AttachmentContent, INSERT_ATTACHMENT, INSERT_STEP, NewAttachment, ResultInput, StepInput,
+        insert_attachment_with, insert_result, insert_step_with,
     },
     server::{
         db::Connection,
@@ -155,7 +155,9 @@ async fn attach(
         source,
         content,
     };
-    insert_attachment(&***db, &attachment).await.unwrap()
+    insert_attachment_with(&***db, INSERT_ATTACHMENT, &attachment)
+        .await
+        .unwrap()
 }
 
 fn names(list: &Value) -> Vec<&str> {
@@ -356,7 +358,12 @@ async fn a_project_shows_only_its_own_runs() {
     let foreign = super::tests::result("default", id, "Cart", Uuid::new_v4(), "passed");
     assert_eq!(insert_result(&**db, &foreign).await.unwrap(), None);
     let foreign = step("default", id, &result, None, "Open");
-    assert_eq!(insert_step(&**db, &foreign).await.unwrap(), None);
+    assert_eq!(
+        insert_step_with(&**db, INSERT_STEP, &foreign)
+            .await
+            .unwrap(),
+        None
+    );
     let place = ("default", id, result.as_str(), None);
     let file = ("log", "text/plain", "l.txt");
     let written = attach(&db, place, file, AttachmentContent::default()).await;
@@ -429,7 +436,7 @@ async fn results_have_their_steps_files_and_history() {
     let db = shop.server.database.db().await;
     let add = async |parent: Option<&str>, name: &str| {
         let step = step(project, id, &result, parent, name);
-        insert_step(&**db, &step).await.unwrap()
+        insert_step_with(&**db, INSERT_STEP, &step).await.unwrap()
     };
     let first = add(None, "Open").await.unwrap();
     // They start together, and stay in the order of the report.
@@ -440,7 +447,12 @@ async fn results_have_their_steps_files_and_history() {
     let unknown = Uuid::new_v4().to_string();
     assert_eq!(add(Some(&unknown), "Lost").await, None);
     let wrong_result = step(project, id, &other, Some(&first), "Lost");
-    assert_eq!(insert_step(&**db, &wrong_result).await.unwrap(), None);
+    assert_eq!(
+        insert_step_with(&**db, INSERT_STEP, &wrong_result)
+            .await
+            .unwrap(),
+        None
+    );
 
     let of_step = (project, id, result.as_str(), Some(first.as_str()));
     let of_result = (project, id, result.as_str(), None);
@@ -612,7 +624,9 @@ async fn a_file_comes_from_the_object_storage() {
         source: "screen.png",
         content: (&saved).into(),
     };
-    let written = insert_attachment(&*transaction, &attachment).await.unwrap();
+    let written = insert_attachment_with(&*transaction, INSERT_ATTACHMENT, &attachment)
+        .await
+        .unwrap();
     assert_eq!(written.as_deref(), Some(file.as_str()));
     batch.commit(transaction).await.unwrap();
 

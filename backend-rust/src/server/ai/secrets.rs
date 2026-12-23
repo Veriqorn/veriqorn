@@ -1,10 +1,10 @@
 //! The credentials in the AI settings.
 //!
-//! The Bun backend keeps them in `settings` as plain text and sends them to the
+//! The Bun backend kept them in `settings` as plain text and sent them to the
 //! browser. This server still reads such rows, but it writes a credential only
 //! encrypted and never sends it back: `apiKey` becomes `apiKeyEncrypted` in the
 //! database and `apiKeyConfigured` in a response. The encryption is the one Bun
-//! uses for the credentials of the object storage.
+//! used for the credentials of the object storage.
 //!
 //! A client that saves an entry without its credential, or with an empty one,
 //! keeps the stored credential as long as the entry still names the same

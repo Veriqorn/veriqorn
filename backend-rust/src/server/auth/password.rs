@@ -1,4 +1,4 @@
-//! bcrypt passwords, readable and writable by the Bun backend.
+//! bcrypt passwords, in the format of the Bun backend.
 
 use crate::server::error::HttpError;
 use tokio::sync::Semaphore;
