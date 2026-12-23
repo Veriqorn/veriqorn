@@ -21,6 +21,7 @@ mod phrase;
 pub mod repositories;
 pub mod search;
 pub mod secrets;
+pub mod structure;
 #[cfg(test)]
 pub mod testing;
 

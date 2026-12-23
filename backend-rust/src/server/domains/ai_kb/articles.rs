@@ -1,11 +1,12 @@
-//! Writes the articles: a fixed text for each topic that has sources, which the
-//! configured language model turns into an article about this project.
+//! Writes the articles. The topics are the parts of the project; a configured
+//! language model puts the parts together into topics and writes about them.
 
 use super::jobs::{self, Claim};
 use crate::server::{
     ai::{
-        catalog::{Catalog, SourceFile, chunks},
+        catalog::{Catalog, chunks},
         prefix, read_setting,
+        structure::{self, Area, is_test_file, title, words},
     },
     error::HttpError,
     llm::{self, LlmConfig, Message},
@@ -21,12 +22,19 @@ const TUNING_SETTING: &str = "aiKbGenerationTuning";
 const ARTICLE_LIMIT: u64 = 50;
 /// The width of `kb_article.title`.
 const MAX_TITLE: usize = 500;
+/// How many topics there are at most, the overview not counted.
+const MAX_TOPICS: usize = 12;
+/// How many parts of the project the model is told about.
+const MAX_PARTS: usize = 80;
+/// The width of `kb_article.category`.
+const MAX_CATEGORY: usize = 100;
+const CATEGORY: &str = "Project areas";
 const SYSTEM: &str = "You generate concise stakeholder-facing product knowledge-base articles from indexed engineering evidence. Do not include reasoning. Respond only as JSON.";
 
 pub(super) struct Article {
-    pub slug: &'static str,
+    pub slug: String,
     pub title: String,
-    category: &'static str,
+    category: String,
     content: String,
     order: usize,
     metadata: Value,
@@ -53,131 +61,150 @@ pub(super) struct Draft {
     pub warning: Option<String>,
 }
 
-/// A topic of the knowledge base. Its sources are the files whose path matches.
+/// A topic of the knowledge base: parts of the project that belong together.
 struct Topic {
-    slug: &'static str,
-    title: &'static str,
-    category: &'static str,
-    description: &'static str,
-    outcome: &'static str,
-    patterns: &'static [&'static str],
+    slug: String,
+    title: String,
+    category: String,
+    description: String,
+    /// The names of the parts.
+    parts: Vec<String>,
+    /// Indexes into the files of the catalog.
+    files: Vec<usize>,
 }
 
-#[rustfmt::skip]
-const TOPICS: &[Topic] = &[
-    Topic {
-        slug: "platform-overview",
-        title: "Platform Overview",
-        category: "Overview",
-        description: "Explains what the platform does, who uses it, and how the major application areas fit together.",
-        outcome: "Help a new stakeholder understand the platform's purpose, main user journeys, and operational boundaries without reading implementation details.",
-        patterns: &["backend/src/routes", "backend/src/services", "frontend/src/routes", "packages/contracts"],
-    },
-    Topic {
-        slug: "test-results-and-allure-import",
-        title: "Test Results and Allure Import",
-        category: "Quality Intelligence",
-        description: "Documents how test runs, uploaded Allure data, results, steps, and attachments enter the platform.",
-        outcome: "Explain how test evidence becomes usable quality intelligence for QA, product, support, and engineering teams.",
-        patterns: &["allure", "test-result", "test-run", "upload", "artifact", "attachment"],
-    },
-    Topic {
-        slug: "coverage-and-dashboard-analytics",
-        title: "Coverage and Dashboard Analytics",
-        category: "Quality Intelligence",
-        description: "Describes coverage ingestion, dashboard metrics, trends, and stakeholder reporting behavior.",
-        outcome: "Show how coverage and dashboard data help teams understand release readiness, risk, and quality trends.",
-        patterns: &["coverage", "dashboard", "metrics", "trend"],
-    },
-    Topic {
-        slug: "ai-analysis-and-chat",
-        title: "AI Analysis and Chat",
-        category: "AI",
-        description: "Explains AI failure analysis, chat workflows, LLM configuration, and how evidence is assembled.",
-        outcome: "Clarify how users configure AI, what evidence the assistant can use, and what limitations operators should expect.",
-        patterns: &["ai", "llm", "chat", "failure", "analysis"],
-    },
-    Topic {
-        slug: "repository-indexing-and-rag",
-        title: "Repository Indexing and Retrieval",
-        category: "AI",
-        description: "Documents repository configuration, indexing jobs, chunk generation, retrieval cache, and RAG evidence.",
-        outcome: "Explain how repository knowledge is prepared, refreshed, and retrieved for AI-backed workflows.",
-        patterns: &["indexing", "repository", "retrieval", "rag", "mcp"],
-    },
-    Topic {
-        slug: "knowledge-base-generation",
-        title: "Knowledge Base Generation",
-        category: "AI",
-        description: "Explains how indexed evidence is transformed into stakeholder-facing knowledge-base articles.",
-        outcome: "Describe how the platform turns project evidence into readable documentation and how users should operate the generation flow.",
-        patterns: &["kb", "knowledge", "generation"],
-    },
-    Topic {
-        slug: "projects-users-and-access-control",
-        title: "Projects, Users, and Access Control",
-        category: "Administration",
-        description: "Describes project scoping, memberships, roles, sessions, API keys, and access control boundaries.",
-        outcome: "Make project isolation, user administration, and permission behavior clear for admins and maintainers.",
-        patterns: &["project", "membership", "user", "auth", "api-key", "session", "access"],
-    },
-    Topic {
-        slug: "notifications-and-reruns",
-        title: "Notifications and Reruns",
-        category: "Operations",
-        description: "Documents notification delivery, rerun orchestration, and operational follow-up loops.",
-        outcome: "Explain how teams are alerted about important outcomes and how reruns support investigation and recovery.",
-        patterns: &["notification", "rerun"],
-    },
-    Topic {
-        slug: "frontend-workflows",
-        title: "Frontend Workflows",
-        category: "User Experience",
-        description: "Explains the main UI workflows, settings screens, project views, and runtime behavior.",
-        outcome: "Help readers understand the product experience, where common tasks live, and how UI state reflects long-running processes.",
-        patterns: &["frontend/src/routes", "frontend/src/components", "runtime", "settings"],
-    },
-    Topic {
-        slug: "deployment-and-runtime-configuration",
-        title: "Deployment and Runtime Configuration",
-        category: "Operations",
-        description: "Summarizes runtime configuration, Docker packaging, service startup, and environment dependencies.",
-        outcome: "Explain the runtime setup, required services, local development caveats, and operational configuration risks.",
-        patterns: &["docker", "config", "runtime", "server", "database"],
-    },
-];
-
-/// The words of a path: `src/aiChat.ts` has `src`, `ai`, `chat` and `ts`.
-fn words(path: &str) -> Vec<String> {
-    let mut words = vec![String::new()];
-    let mut lower = false;
-    for character in path.chars() {
-        if !character.is_alphanumeric() || (lower && character.is_uppercase()) {
-            words.push(String::new());
-        }
-        lower = character.is_lowercase();
-        if character.is_alphanumeric()
-            && let Some(word) = words.last_mut()
-        {
-            word.extend(character.to_lowercase());
-        }
+/// A name for the address of an article that no other one has.
+fn slug(title: &str, taken: &[Topic]) -> String {
+    let plain: Vec<String> = words(title)
+        .into_iter()
+        .map(|word| word.chars().filter(char::is_ascii_alphanumeric).collect())
+        .filter(|word: &String| !word.is_empty())
+        .collect();
+    let mut plain = prefix(&plain.join("-"), 200).to_owned();
+    if plain.is_empty() {
+        plain = "topic".into();
     }
-    words.retain(|word| !word.is_empty());
-    words
+    let used =
+        |slug: &str| slug == "index-overview" || taken.iter().any(|topic| topic.slug == slug);
+    let mut slug = plain.clone();
+    let mut number = 1;
+    while used(&slug) {
+        number += 1;
+        slug = format!("{plain}-{number}");
+    }
+    slug
 }
 
-/// Whether a file belongs to a topic. A short pattern must be a whole word:
-/// `ai` is not in `container`, nor `rag` in `storage`.
-fn matches(topic: &Topic, path: &str) -> bool {
-    let words = words(path);
-    let path = path.to_lowercase();
-    topic.patterns.iter().any(|pattern| {
-        if pattern.len() <= 3 {
-            words.iter().any(|word| word == pattern)
-        } else {
-            path.contains(pattern)
+/// The topics without a model: the largest parts, one each.
+fn topics_of_areas(areas: &[Area], limit: usize) -> Vec<Topic> {
+    let mut topics: Vec<Topic> = Vec::new();
+    for area in areas.iter().take(limit) {
+        let count = area.files.len();
+        let noun = if count == 1 { "file" } else { "files" };
+        topics.push(Topic {
+            slug: slug(&area.name, &topics),
+            title: area.name.clone(),
+            category: CATEGORY.into(),
+            description: format!(
+                "The part of the project named {}: {count} source {noun}.",
+                area.name
+            ),
+            parts: vec![area.name.clone()],
+            files: area.files.clone(),
+        });
+    }
+    topics
+}
+
+/// The name of a file without its directories and extension, as words.
+fn file_name(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    title(&words(stem).join(" "))
+}
+
+/// Asks the model to put the parts of the project together into topics.
+fn grouping_prompt(catalog: &Catalog, areas: &[Area], limit: usize) -> String {
+    let mut lines = vec![
+        format!("Below are the parts of a software project: the name of each, how many source files it has and some of their names. Put them into at most {limit} topics for a knowledge base about this product."),
+        "A topic is something that its users or its team would look up, such as a feature or a way of working. Leave out parts that are only technical helpers.".into(),
+        "Return strict JSON: {\"topics\": [{\"title\": string, \"category\": string, \"description\": one sentence, \"parts\": [names of parts, exactly as written below]}]}.".into(),
+        String::new(),
+        "Parts:".into(),
+    ];
+    for area in areas.iter().take(MAX_PARTS) {
+        let names: Vec<String> = area
+            .files
+            .iter()
+            .take(5)
+            .map(|&index| file_name(&catalog.files[index].path))
+            .collect();
+        lines.push(format!(
+            "- {} ({}): {}",
+            area.name,
+            area.files.len(),
+            names.join(", ")
+        ));
+    }
+    lines.join("\n")
+}
+
+/// The topics of a reply to [`grouping_prompt`]. Only parts that the project
+/// has count, and a topic without one is dropped.
+fn grouped(reply: &str, areas: &[Area], limit: usize) -> Vec<Topic> {
+    let fenced = reply
+        .split("```json")
+        .skip(1)
+        .filter_map(|part| part.split_once("```"))
+        .map(|(body, _)| body);
+    let listed = fenced.chain(objects(reply)).find_map(|candidate| {
+        let value: Value = serde_json::from_str(candidate.trim()).ok()?;
+        value["topics"].as_array().cloned()
+    });
+    let mut topics: Vec<Topic> = Vec::new();
+    for entry in listed.unwrap_or_default() {
+        let text = |name: &str, limit: usize| {
+            let value = entry[name].as_str().unwrap_or_default().replace('\0', "");
+            prefix(value.trim(), limit).to_owned()
+        };
+        let mut parts = Vec::new();
+        let mut files = Vec::new();
+        for name in entry["parts"].as_array().into_iter().flatten() {
+            let Some(name) = name.as_str() else { continue };
+            let found = areas
+                .iter()
+                .find(|area| area.name.eq_ignore_ascii_case(name.trim()));
+            if let Some(area) = found
+                && !parts.contains(&area.name)
+            {
+                parts.push(area.name.clone());
+                files.extend_from_slice(&area.files);
+            }
         }
-    })
+        let title = text("title", MAX_TITLE);
+        if title.is_empty() || files.is_empty() || topics.len() == limit {
+            continue;
+        }
+        let category = text("category", MAX_CATEGORY);
+        let description = text("description", 1000);
+        topics.push(Topic {
+            slug: slug(&title, &topics),
+            category: if category.is_empty() {
+                CATEGORY.into()
+            } else {
+                category
+            },
+            description: if description.is_empty() {
+                format!("About {title}.")
+            } else {
+                description
+            },
+            title,
+            parts,
+            files,
+        });
+    }
+    topics
 }
 
 /// The text of a source file that says something about behavior.
@@ -238,30 +265,46 @@ fn excerpt(content: &str) -> String {
     prefix(&selected, 700).to_owned()
 }
 
-/// The articles without a language model.
-fn fixed(catalog: &Catalog) -> Vec<Article> {
-    let mut files: Vec<&SourceFile> = catalog.files.iter().collect();
-    files.sort_by_cached_key(|file| {
-        (
-            file.path.to_lowercase(),
-            file.path.clone(),
-            file.repository.clone(),
-        )
-    });
+/// How many test files have the words of a part in their path.
+fn tests_of(catalog: &Catalog, parts: &[String]) -> usize {
+    let parts: Vec<Vec<String>> = parts.iter().map(|part| words(part)).collect();
+    let about = |path: &str| {
+        let found: Vec<String> = words(path)
+            .iter()
+            .map(|word| structure::singular(word))
+            .collect();
+        parts.iter().any(|part| {
+            part.iter()
+                .all(|word| found.contains(&structure::singular(word)))
+        })
+    };
+    let tests = catalog.files.iter();
+    tests
+        .filter(|file| is_test_file(&file.path) && about(&file.path))
+        .count()
+}
+
+/// The articles without a language model: they say no more than the sources
+/// show.
+fn fixed(catalog: &Catalog, topics: &[Topic]) -> Vec<Article> {
+    let mut overview = vec![
+        "# Documentation Overview".to_owned(),
+        String::new(),
+        "This knowledge base describes the project by its parts, as its indexed sources show them. Generate it again after larger changes.".into(),
+    ];
+    if !topics.is_empty() {
+        overview.extend([String::new(), "## Articles".into(), String::new()]);
+        overview.extend(
+            topics
+                .iter()
+                .map(|topic| format!("- **{}**: {}", topic.title, topic.description)),
+        );
+    }
     let mut articles = vec![Article {
-        slug: "index-overview",
+        slug: "index-overview".into(),
         title: "Documentation Overview".into(),
-        category: "Overview",
-        content: [
-            "# Documentation Overview",
-            "",
-            "This knowledge base explains the platform as a product: what each area does, how users operate it, and what teams should watch during support, QA, and release workflows.",
-            "",
-            "The articles are generated from the current project evidence, but they intentionally avoid code references so they can be used by product, QA, support, and engineering stakeholders.",
-            "",
-            "Use this documentation as a working product handbook. Regenerate it after meaningful changes to test ingestion, AI settings, indexing, project access, deployment, or user-facing workflows.",
-        ]
-        .join("\n"),
+        category: "Overview".into(),
+        content: overview.join("\n"),
         order: 0,
         metadata: json!({
             "generationMode": "deterministic",
@@ -271,18 +314,19 @@ fn fixed(catalog: &Catalog) -> Vec<Article> {
         }),
         brief: Vec::new(),
     }];
-    for topic in TOPICS {
-        let matching: Vec<&SourceFile> = files
-            .iter()
-            .copied()
-            .filter(|file| matches(topic, &format!("{}/{}", file.repository, file.path)))
-            .collect();
-        if matching.is_empty() {
-            continue;
-        }
+    for topic in topics {
         let mut evidence = Vec::new();
         let mut brief = Vec::new();
-        for (index, file) in matching.iter().take(12).enumerate() {
+        let mut names = Vec::new();
+        for (index, &position) in topic.files.iter().enumerate() {
+            let file = &catalog.files[position];
+            let name = file_name(&file.path);
+            if names.len() < 20 && !names.contains(&name) {
+                names.push(name);
+            }
+            if index >= 12 {
+                continue;
+            }
             let pieces = chunks(&file.content);
             evidence.push(json!({
                 "chunkCount": pieces.len(),
@@ -308,143 +352,44 @@ fn fixed(catalog: &Catalog) -> Vec<Article> {
                 ));
             }
         }
+        let names: Vec<String> = names.iter().map(|name| format!("- {name}")).collect();
+        let tests = match tests_of(catalog, &topic.parts) {
+            0 => "No test file is named after this area.".to_owned(),
+            1 => "1 test file is named after this area.".to_owned(),
+            count => format!("{count} test files are named after this area."),
+        };
         let content = [
             &format!("# {}", topic.title),
             "",
             "## Purpose",
             "",
-            topic.description,
+            &topic.description,
             "",
-            topic.outcome,
+            "## Main Parts",
             "",
-            "## User-Visible Behavior",
+            &names.join("\n"),
             "",
-            user_behavior(topic.slug),
+            "## Tests",
             "",
-            "## Important Workflows",
-            "",
-            workflows(topic.slug),
-            "",
-            "## Operational Notes",
-            "",
-            operational_notes(topic.slug),
-            "",
-            "## Test and Risk Hints",
-            "",
-            risks(topic.slug),
+            &tests,
         ]
         .join("\n");
         articles.push(Article {
-            slug: topic.slug,
-            title: topic.title.into(),
-            category: topic.category,
+            slug: topic.slug.clone(),
+            title: topic.title.clone(),
+            category: topic.category.clone(),
             content,
             order: articles.len(),
             metadata: json!({
                 "generationMode": "deterministic",
                 "evidenceFiles": evidence,
-                "matchedFileCount": matching.len(),
+                "matchedFileCount": topic.files.len(),
                 "topic": topic.slug,
             }),
             brief,
         });
     }
     articles
-}
-
-fn user_behavior(topic: &str) -> &'static str {
-    match topic {
-        "ai-analysis-and-chat" => {
-            "Users configure a local or remote LLM, ask project-aware questions, and receive analysis grounded in indexed repository and test evidence rather than generic model output."
-        }
-        "deployment-and-runtime-configuration" => {
-            "Operators start the platform as a coordinated service stack. Runtime configuration controls backend, frontend, storage, database, and AI-provider connectivity."
-        }
-        "knowledge-base-generation" => {
-            "Users trigger generation from the current index and see the knowledge base replaced after the job completes, preserving the previous articles while generation is running."
-        }
-        "notifications-and-reruns" => {
-            "Teams receive follow-up signals for important test outcomes and can coordinate rerun workflows without manually reconstructing the failed execution context."
-        }
-        "test-results-and-allure-import" => {
-            "Users upload or import test execution data and then browse normalized runs, results, steps, attachments, and status history inside the platform."
-        }
-        "platform-overview" => {
-            "The platform combines quality reporting, repository intelligence, AI-assisted analysis, and project administration in one workflow."
-        }
-        _ => {
-            "Users interact with this area through project-scoped workflows that convert indexed technical evidence into operational product behavior."
-        }
-    }
-}
-
-fn workflows(topic: &str) -> &'static str {
-    match topic {
-        "ai-analysis-and-chat" => {
-            "- Save and test LLM settings.\n- Build or refresh the repository index.\n- Use indexed evidence during chat and failure analysis.\n- Review generated answers with linked project context."
-        }
-        "deployment-and-runtime-configuration" => {
-            "- Load environment settings.\n- Start dependent services in order.\n- Expose backend and frontend endpoints.\n- Keep runtime URLs aligned with Docker and local-provider networking."
-        }
-        "knowledge-base-generation" => {
-            "- Read the latest index catalog.\n- Build documentation topics from repository evidence.\n- Ask the LLM to expand topics into stakeholder-facing articles.\n- Replace existing articles transactionally after completion."
-        }
-        "notifications-and-reruns" => {
-            "- Detect result or run events.\n- Build notification payloads.\n- Dispatch configured delivery channels.\n- Track rerun jobs and individual rerun items."
-        }
-        "test-results-and-allure-import" => {
-            "- Accept uploaded artifacts.\n- Parse Allure-compatible result files.\n- Persist runs, results, steps, and attachments.\n- Make normalized history available for dashboards and analysis."
-        }
-        _ => {
-            "- Collect project-scoped data.\n- Normalize it into platform entities.\n- Expose it through API and UI workflows.\n- Reuse the same evidence for reporting and AI-assisted features."
-        }
-    }
-}
-
-fn operational_notes(topic: &str) -> &'static str {
-    match topic {
-        "ai-analysis-and-chat" => {
-            "Local providers such as LM Studio and Ollama require container-reachable endpoints. Connection tests should use the values currently typed in the UI before saving."
-        }
-        "deployment-and-runtime-configuration" => {
-            "Docker networking differs from host networking. Local AI endpoints normally need host aliases from containers while browser-visible URLs can still use localhost."
-        }
-        "knowledge-base-generation" => {
-            "Generation is intentionally asynchronous. Progress is stored separately from articles, and articles are replaced only after the job has a complete article set."
-        }
-        "notifications-and-reruns" => {
-            "Delivery and rerun flows should be idempotent enough to tolerate retries, partial failures, and delayed external systems."
-        }
-        "test-results-and-allure-import" => {
-            "Large imports should preserve attachment references and avoid blocking interactive UI workflows while files are normalized."
-        }
-        _ => {
-            "This area depends on consistent project scoping, clear status reporting, and predictable persistence so long-running workflows remain visible to users."
-        }
-    }
-}
-
-fn risks(topic: &str) -> &'static str {
-    match topic {
-        "ai-analysis-and-chat" => {
-            "Validate provider configuration, missing API keys, local endpoint reachability, and empty retrieval evidence. Poor LLM output should fall back safely rather than saving raw model reasoning."
-        }
-        "deployment-and-runtime-configuration" => {
-            "Watch for stale environment values, wrong hostnames inside containers, port conflicts, and configuration that works on the host but not from the backend container."
-        }
-        "knowledge-base-generation" => {
-            "Test interrupted jobs, invalid LLM responses, progress reporting, transactional article replacement, and cache invalidation after completion."
-        }
-        "notifications-and-reruns" => {
-            "Test duplicate delivery prevention, failed webhook or channel calls, rerun queue consistency, and user visibility when jobs are already running."
-        }
-        "test-results-and-allure-import" => {
-            "Test malformed archives, missing attachments, duplicate result identifiers, large report uploads, and partial import rollback behavior."
-        }
-        _ => {
-            "Test empty data, stale cache, interrupted jobs, permission boundaries, and user feedback when a background operation cannot complete."
-        }
-    }
 }
 
 struct Tuning {
@@ -749,11 +694,11 @@ pub(super) async fn write(
     catalog: Arc<Catalog>,
 ) -> Result<Draft, HttpError> {
     let source = catalog.clone();
-    let mut articles = tokio::task::spawn_blocking(move || fixed(&source))
+    let areas = tokio::task::spawn_blocking(move || structure::areas(&source.files))
         .await
         .map_err(HttpError::internal)?;
     let mut warning = None;
-    let config = match llm::load_config(state).await {
+    let mut config = match llm::load_config(state).await {
         Ok(config) => config,
         // A key that cannot be read, for example.
         Err(error) if error.status == StatusCode::SERVICE_UNAVAILABLE => {
@@ -762,13 +707,49 @@ pub(super) async fn write(
         }
         Err(error) => return Err(error),
     };
-    if let Some(mut config) = config {
+    let tuning = tuning(state).await?;
+    let limit = tuning.limit.min(MAX_TOPICS);
+    let mut topics = topics_of_areas(&areas, limit);
+    let model = config.as_ref().map(|config| config.model.clone());
+    if let Some(config) = &mut config {
         config.temperature = Some(0.2);
-        let tuning = tuning(state).await?;
+    }
+    if let Some(connection) = &config
+        && !areas.is_empty()
+    {
+        jobs::progress(state, claim, 0, 1, "Finding the topics of the project").await?;
+        let messages = [
+            Message {
+                role: "system",
+                content: SYSTEM.into(),
+            },
+            Message {
+                role: "user",
+                content: format!("/no_think\n{}", grouping_prompt(&catalog, &areas, limit)),
+            },
+        ];
+        match llm::ask(state, connection, &messages, llm::ANSWER_TOKENS).await {
+            Ok(reply) => {
+                let found = grouped(&reply.text, &areas, limit);
+                if !found.is_empty() {
+                    topics = found;
+                }
+            }
+            Err(error) => {
+                warning = Some(error.to_string());
+                config = None;
+            }
+        }
+    }
+    let source = catalog.clone();
+    let mut articles = tokio::task::spawn_blocking(move || fixed(&source, &topics))
+        .await
+        .map_err(HttpError::internal)?;
+    if let Some(config) = &config {
         let paths = catalog.paths();
-        let asked = articles.len().min(tuning.limit.saturating_add(1));
+        let asked = articles.len();
         let overview = overview_prompt(&catalog, &articles, &tuning);
-        for (index, article) in articles.iter_mut().take(asked).enumerate() {
+        for (index, article) in articles.iter_mut().enumerate() {
             let topic = match index {
                 0 => "Generating overview article".to_owned(),
                 _ => format!("Generating {}", article.title),
@@ -778,14 +759,10 @@ pub(super) async fn write(
                 0 => overview.clone(),
                 _ => topic_prompt(article, &tuning),
             };
-            if let Err(error) = ask(state, &config, article, prompt, &paths).await {
+            if let Err(error) = ask(state, config, article, prompt, &paths).await {
                 warning = Some(error.to_string());
                 break;
             }
-        }
-        for article in articles.iter_mut().skip(asked) {
-            article.metadata["generationMode"] = "deterministic-overflow".into();
-            article.metadata["model"] = config.model.as_str().into();
         }
     }
     if let Some(warning) = &warning {
@@ -793,6 +770,9 @@ pub(super) async fn write(
             if article.metadata["generationMode"] == "deterministic" {
                 article.metadata["generationMode"] = "deterministic-fallback".into();
                 article.metadata["llmWarning"] = warning.as_str().into();
+                if let Some(model) = &model {
+                    article.metadata["model"] = model.as_str().into();
+                }
             }
         }
     }
@@ -805,18 +785,54 @@ pub(super) async fn write(
 mod tests {
     use super::*;
 
-    fn topic(slug: &str) -> &'static Topic {
-        TOPICS.iter().find(|topic| topic.slug == slug).unwrap()
+    use crate::server::ai::structure::file;
+
+    fn catalog(paths: &[&str]) -> Catalog {
+        Catalog {
+            generated_at: String::new(),
+            repository_ids: vec!["app".into()],
+            files: paths.iter().map(|path| file(path, "")).collect(),
+        }
     }
 
     #[test]
-    fn a_short_pattern_must_be_a_word_of_the_path() {
-        let ai = topic("ai-analysis-and-chat");
-        assert!(matches(ai, "repo/src/ai/model.ts") && matches(ai, "repo/aiChat.ts"));
-        assert!(!matches(ai, "repo/container/main.ts"));
-        let rag = topic("repository-indexing-and-rag");
-        assert!(matches(rag, "app/rag_store.py") && !matches(rag, "app/storage.py"));
-        assert_eq!(words("a-b/CdEf.ts"), ["a", "b", "cd", "ef", "ts"]);
+    fn topics_are_the_parts_of_the_project() {
+        let catalog = catalog(&[
+            "src/orders/create.ts",
+            "src/orders/cancel.ts",
+            "src/shipping/label.ts",
+            "test/orders.spec.ts",
+        ]);
+        let areas = structure::areas(&catalog.files);
+        let topics = topics_of_areas(&areas, 5);
+        let slugs: Vec<_> = topics.iter().map(|topic| topic.slug.as_str()).collect();
+        assert_eq!(slugs, ["orders", "shipping"]);
+        let articles = fixed(&catalog, &topics);
+        assert!(articles[0].content.contains("**Orders**"));
+        let orders = &articles[1].content;
+        assert!(orders.contains("- Cancel\n- Create"), "{orders}");
+        assert!(orders.contains("1 test file is named after"), "{orders}");
+        assert!(articles[2].content.contains("No test file"));
+    }
+
+    #[test]
+    fn a_model_puts_known_parts_together() {
+        let catalog = catalog(&["src/orders/create.ts", "src/shipping/label.ts"]);
+        let areas = structure::areas(&catalog.files);
+        let reply = r#"Here: {"topics": [
+            {"title": "Fulfilment", "category": "Shop", "description": "From order to parcel.",
+             "parts": ["orders", "Shipping", "Billing"]},
+            {"title": "Fulfilment", "parts": ["Orders"]},
+            {"title": "Made up", "parts": ["Billing"]},
+            {"parts": ["Orders"]}]}"#;
+        let topics = grouped(reply, &areas, 5);
+        let found: Vec<_> = topics
+            .iter()
+            .map(|topic| (topic.slug.as_str(), topic.files.len()))
+            .collect();
+        assert_eq!(found, [("fulfilment", 2), ("fulfilment-2", 1)]);
+        assert_eq!(topics[0].parts, ["Orders", "Shipping"]);
+        assert!(grouped("no topics", &areas, 5).is_empty());
     }
 
     #[test]

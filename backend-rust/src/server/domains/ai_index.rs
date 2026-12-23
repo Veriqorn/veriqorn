@@ -498,8 +498,11 @@ mod tests {
         assert_eq!((paths("default").await, paths(&shop).await), (1, 0));
         assert_eq!((search("default").await, search(&shop).await), (0, 0));
         let inventory = format!("/api/v1/projects/{shop}/test-coverage/inventory-jobs");
-        let built = ai.post(&inventory, Value::Null).await;
-        assert_eq!(built["indexedTestFiles"], 0);
+        let refused = ai
+            .server
+            .refusal("POST", &inventory, &ai.admin, Value::Null)
+            .await;
+        assert_eq!(refused, "409 COVERAGE_NO_INDEX");
         let job = ai.post(JOBS, json!({"projectId": shop})).await;
         let job = ai.finished(job["id"].as_str().unwrap()).await;
         assert_eq!(job["status"], "failed", "{job}");
@@ -558,10 +561,12 @@ mod tests {
         };
         let inventory = async |project: &str| {
             let path = format!("/api/v1/projects/{project}/test-coverage/inventory-jobs");
-            ai.post(&path, Value::Null).await["indexedTestFiles"].clone()
+            let (_, reply) = ai.server.call("POST", &path, &ai.admin, Value::Null).await;
+            reply["data"]["indexedTestFiles"].clone()
         };
         assert_eq!((search(&shop).await, search("default").await), (0, 1));
-        assert_eq!(inventory(&shop).await, 0);
+        // The shop has no index, so it gets no inventory.
+        assert_eq!(inventory(&shop).await, Value::Null);
         assert_eq!(inventory("default").await, 1);
         assert_eq!(ai.get(CATALOG).await["repositoryIds"], json!(["app"]));
         let job = ai.post(JOBS, json!({"projectId": shop})).await;

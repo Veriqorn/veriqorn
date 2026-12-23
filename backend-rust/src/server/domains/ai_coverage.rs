@@ -129,23 +129,35 @@ async fn show_inventory(
         .unwrap_or_else(empty)))
 }
 
-/// Builds the inventory from the results of the last runs and from the indexed
-/// test sources of this project. The index of another project, also of the
-/// default one, is not used: every member sees what is stored here.
+/// Builds the inventory: the units from the indexed sources of the project, the
+/// evidence from the results of the last runs and from its indexed tests. The
+/// index of another project, also of the default one, is not used: every member
+/// sees what is stored here.
 async fn rebuild(
     State(state): State<ServerState>,
     access: ProjectMaintainer,
 ) -> Result<Reply, HttpError> {
     let project = &access.project_id;
     let (with_results, with_sources) = evidence_wanted(&state, project).await?;
-    let mut indexed = units::Indexed {
-        files: 0,
-        units: Vec::new(),
-    };
-    if with_sources && let Some(catalog) = catalog::present(&state, project).await? {
-        let scan = tokio::task::spawn_blocking(move || units::indexed_tests(&catalog.files));
-        indexed = scan.await.map_err(HttpError::internal)?;
-    }
+    let catalog = catalog::present(&state, project).await?.ok_or_else(|| {
+        HttpError::conflict(
+            "COVERAGE_NO_INDEX",
+            "Index a repository of this project first: the inventory is built from its sources",
+        )
+    })?;
+    let scan = tokio::task::spawn_blocking(move || {
+        let units = units::units(&catalog.files);
+        let indexed = if with_sources {
+            units::indexed_tests(&catalog.files, &units)
+        } else {
+            units::Indexed {
+                files: 0,
+                units: Vec::new(),
+            }
+        };
+        (units, indexed)
+    });
+    let (found, indexed) = scan.await.map_err(HttpError::internal)?;
     let results = if with_results {
         let db = state.db().await?;
         recent_results(&**db, project).await?
@@ -158,15 +170,15 @@ async fn rebuild(
         indexed_test_files: indexed.files,
         indexed_test_unit_ids: indexed.units,
         generated_at: now(),
-        units: units::UNITS
-            .iter()
+        units: found
+            .into_iter()
             .map(|unit| InventoryRebuildUnit {
-                unit_id: unit.id.into(),
+                unit_id: unit.id,
                 unit_type: unit.kind.into(),
-                module_key: unit.module.into(),
-                display_name: unit.name.into(),
+                module_key: unit.module,
+                display_name: unit.name,
                 is_critical: unit.critical,
-                test_keywords: unit.keywords.iter().map(|word| (*word).into()).collect(),
+                test_keywords: unit.keywords,
             })
             .collect(),
     };
@@ -517,13 +529,24 @@ mod tests {
     async fn an_inventory_is_built_from_the_evidence_of_its_project_only() {
         let own = Directory::new();
         own.write("test/pay.spec.ts", "post('/api/v1/auth/session')");
-        own.write("src/runs.ts", "get('/api/v1/projects/1/runs')");
+        own.write(
+            "src/server.ts",
+            "app.post('/api/v1/auth/session', open)\napp.delete('/api/v1/auth/session', end)\n\
+             app.get('/api/v1/projects/:projectId/runs', list)",
+        );
+        own.write("src/dispatch/send.ts", "export const send = 1");
+        own.write("src/dispatch/retry.ts", "export const retry = 1");
         let foreign = Directory::new();
         foreign.write("test/rerun.spec.ts", "it('rerun of the dashboard')");
         let ai = AiServer::start(&[], &[&own, &foreign]).await;
         let shop = ai.project("Shop").await;
         let other = ai.project("Other").await;
         imported(&ai, &shop, &other).await;
+        ai.execute(
+            "INSERT INTO public.test_result (name, status, \"startTime\", \"endTime\", \"testRunId\")
+             VALUES ('list runs', 'passed', now(), now(), 1), ('List runs again', 'failed', now(), now(), 1)",
+        )
+        .await;
         ai.index("default", &[("app", &foreign)]).await;
         let base = format!("/api/v1/projects/{shop}/test-coverage");
         let rebuild = format!("{base}/inventory-jobs");
@@ -542,29 +565,12 @@ mod tests {
             assert_eq!(read(name).await, json!([]), "{name}");
         }
 
-        // Only the system project is indexed: nothing of it is evidence here.
-        let built = ai
+        // Only the system project is indexed: its sources are not those of this one.
+        let refused = ai
             .server
-            .data("POST", &rebuild, &maintainer, Value::Null)
+            .refusal("POST", &rebuild, &maintainer, Value::Null)
             .await;
-        assert_eq!(built["indexedTestFiles"], 0);
-        assert_eq!(built["totalUnits"], units::UNITS.len());
-        let evidence = |built: &Value, unit: &str| find(&built["units"], unit)["evidence"].clone();
-        let dispatch = evidence(&built, "notifications.dispatch-on-run-complete");
-        assert_eq!(
-            (&dispatch["testPresence"], &dispatch["executionStability"]),
-            (&json!(1.0), &json!(0.4))
-        );
-        let jwt = evidence(&built, "auth.jwt-cookie-flow");
-        assert_eq!(jwt["testPresence"], 1.0);
-        for unit in [
-            "import.manual-upload",
-            "DELETE:/api/v1/auth/session",
-            "POST:/api/v1/projects/:projectId/runs/:runId/rerun",
-            "dashboard.overview",
-        ] {
-            assert_eq!(evidence(&built, unit)["testPresence"], 0.0, "{unit}");
-        }
+        assert_eq!(refused, "409 COVERAGE_NO_INDEX");
 
         ai.index(&shop, &[("app", &own)]).await;
         let built = ai
@@ -572,36 +578,44 @@ mod tests {
             .data("POST", &rebuild, &maintainer, Value::Null)
             .await;
         assert_eq!(built["indexedTestFiles"], 1);
+        assert_eq!(built["totalUnits"], 4, "{built}");
+        let evidence = |built: &Value, unit: &str| find(&built["units"], unit)["evidence"].clone();
         let session = evidence(&built, "POST:/api/v1/auth/session");
         assert_eq!(
             (&session["indexedTestPresence"], &session["testPresence"]),
             (&json!(1.0), &json!(0.7))
         );
         let runs = evidence(&built, "GET:/api/v1/projects/:projectId/runs");
-        assert_eq!(runs["indexedTestPresence"], 0.0);
+        assert_eq!(
+            (&runs["testPresence"], &runs["indexedTestPresence"]),
+            (&json!(1.0), &json!(0.0))
+        );
+        // Its two imported results are named after it.
+        let dispatch = evidence(&built, "part:dispatch");
+        assert_eq!(
+            (&dispatch["testPresence"], &dispatch["executionStability"]),
+            (&json!(1.0), &json!(0.4))
+        );
         assert_eq!(read("inventory").await, built);
 
         let modules = read("modules").await;
-        assert_eq!(modules[0]["moduleKey"], "imports");
-        assert!(
-            modules[0]["coverageScore"].as_f64().unwrap() > 0.0,
-            "{modules}"
-        );
-        assert_eq!(modules[0]["unitCount"], 1);
+        let auth = modules.as_array().unwrap().iter();
+        let auth = auth.clone().find(|module| module["moduleKey"] == "auth");
+        assert_eq!(auth.unwrap()["unitCount"], 2, "{modules}");
         let breakdown = read("breakdown").await;
-        assert_eq!(breakdown.as_array().unwrap().len(), units::UNITS.len());
-        let session = find(&breakdown, "POST:/api/v1/auth/session");
-        assert_eq!(session["riskWeight"], 0.695);
+        assert_eq!(breakdown.as_array().unwrap().len(), 4);
         let gaps = read("gaps").await;
         let session = find(&gaps, "POST:/api/v1/auth/session");
-        assert_eq!(session["priority"], "medium");
         assert_eq!(
             session["reason"],
             "Test source found, but no imported execution evidence; Marked as critical"
         );
         let old = format!("/api/v1/ai-analysis/coverage/{shop}/recommendation-jobs");
         let items = ai.post(&old, Value::Null).await;
-        assert_eq!(items.as_array().unwrap().len(), MAX_RECOMMENDATIONS);
+        assert_eq!(
+            items.as_array().unwrap().len(),
+            gaps.as_array().unwrap().len()
+        );
         assert_eq!(items[0]["unitId"], gaps[0]["unitId"]);
         assert_eq!(read("recommendations").await, items);
 

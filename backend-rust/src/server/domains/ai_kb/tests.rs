@@ -165,6 +165,21 @@ async fn a_generated_knowledge_base_is_read_by_the_members() {
     );
 
     let job = run(&server);
+    // First the model puts the parts of the project together into topics.
+    let call = model.accept().await;
+    assert!(
+        prompt(&call).contains("- Send (1): Send"),
+        "{}",
+        prompt(&call)
+    );
+    let topics = json!({"topics": [{"title": "Notifications and Reruns", "category": "Operations",
+        "description": "Mail about orders.", "parts": ["Send"]}]});
+    let content = topics.to_string();
+    call.reply(
+        200,
+        json!({"model": "synthetic-1", "choices": [{"message": {"content": content}}]}),
+    )
+    .await;
     let prompts = answer(&model, 2, "Orders").await;
     assert!(prompts[0].contains("Domains visible in the evidence: Notifications and Reruns."));
     assert!(prompts[1].contains("SHOP-ONLY") && prompts[1].contains("Write for shop owners."));
@@ -425,7 +440,7 @@ async fn a_project_without_an_index_is_read_from_its_own_repositories_only() {
     let status = ai.get(&kb(&shop, "status")).await;
     assert_eq!(status["status"], "done", "{status}");
     let listed = ai.get(&kb(&shop, "articles")).await;
-    assert_eq!(listed[1]["slug"], "ai-analysis-and-chat");
+    assert_eq!(listed[1]["slug"], "room");
     assert_eq!(listed[1]["metadata"]["generationMode"], "deterministic");
     let files = &listed[1]["metadata"]["evidenceFiles"];
     assert_eq!(files[0]["filePath"], "chat/room.ts");
