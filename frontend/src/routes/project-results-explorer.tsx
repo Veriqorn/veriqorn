@@ -19,6 +19,7 @@ import { isRecord, unwrapApiData } from '@/lib/api'
 import { encodeProjectId } from '@/lib/project-paths'
 import { env } from '@/lib/env'
 import { useRuntime } from '@/providers/runtime-provider'
+import { ResultAiAnalysis } from '@/components/ai/result-ai-analysis'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -1114,7 +1115,7 @@ function ResultDetail({
   const paramEntries = getParamEntries(result)
   const detailContributions = resultDetailContributions(frontendExtensions)
   const contributionIds = new Set(detailContributions.map((contribution) => `extension:${contribution.id}`))
-  const tab = requestedTab !== 'overview' && !['attachments', 'history', 'retries', 'steps'].includes(requestedTab) && !contributionIds.has(requestedTab)
+  const tab = requestedTab !== 'overview' && !['ai-analysis', 'attachments', 'history', 'retries', 'steps'].includes(requestedTab) && !contributionIds.has(requestedTab)
     ? 'overview'
     : requestedTab
   const { clearInlinePreviews, dialogs: attachmentPreviewDialogs, inlinePreviews, openAttachmentPreview, toggleInlineAttachmentPreview } = useAttachmentPreviewState(apiClient, projectId, launchId)
@@ -1125,6 +1126,7 @@ function ResultDetail({
     { id: 'history', label: 'History', count: (result.history ?? []).length || undefined },
     { id: 'retries', label: 'Retries', count: (result.retries ?? []).length || undefined },
     { id: 'attachments', label: 'Attachments', count: result.totalAttachments || undefined },
+    { id: 'ai-analysis', label: 'AI Analysis' },
     ...detailContributions.map((contribution) => ({ id: `extension:${contribution.id}`, label: contribution.label })),
   ]
 
@@ -1276,6 +1278,7 @@ function ResultDetail({
             result={result}
           />
         ) : null}
+        {tab === 'ai-analysis' ? <ResultAiAnalysis key={result.id} launchId={launchId} result={result} /> : null}
         {detailContributions.map((contribution) => {
           if (tab !== `extension:${contribution.id}`) return null
           const Component = contribution.component as ComponentType<{ launchId: string; projectId: string; result: TestResult; resultId: string }>

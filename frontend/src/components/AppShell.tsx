@@ -1,6 +1,7 @@
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import * as ReactRuntime from 'react'
 import {
+  BookOpen,
   Bot,
   ChevronLeft,
   ChevronRight,
@@ -8,6 +9,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessagesSquare,
   Rocket,
   Settings,
   Shield,
@@ -48,10 +50,12 @@ import { useSettings } from '@/providers/settings-provider'
 import { defaultDashboardSearch, defaultLaunchesSearch } from '@/router/search'
 
 const iconMap = {
-  Bot,
+  BookOpen,
   LayoutDashboard,
+  MessagesSquare,
   Rocket,
   Settings,
+  Shield,
 } as const
 
 type ExtensionHeaderAction = { disabled?: boolean; id: string; label: string; primary?: boolean }
@@ -64,6 +68,15 @@ const resolveShellMeta = (pathname: string, extensionTitle?: string) => {
   }
   if (scopedPath === '/launches') {
     return { eyebrow: null, title: 'Launches' }
+  }
+  if (scopedPath === '/coverage') {
+    return { eyebrow: null, title: 'Coverage' }
+  }
+  if (scopedPath === '/knowledge-base') {
+    return { eyebrow: null, title: 'Knowledge Base' }
+  }
+  if (scopedPath === '/code-chat') {
+    return { eyebrow: null, title: 'Code Chat' }
   }
   if (/^\/launches\/[^/]+\/results$/.test(scopedPath)) {
     return { eyebrow: null, title: 'Test results' }
@@ -93,6 +106,10 @@ const isNavigationItemActive = (pathname: string, itemId: string) => {
 
   if (itemId === 'settings') {
     return pathname.startsWith('/settings')
+  }
+
+  if (itemId === 'coverage' || itemId === 'knowledge-base' || itemId === 'code-chat') {
+    return scopedPath === `/${itemId}`
   }
 
   return false
@@ -347,6 +364,35 @@ export function AppShell() {
                     search={defaultLaunchesSearch}
                     title={showExpandedContent ? undefined : item.label}
                     to="/projects/$projectId/launches"
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    {showExpandedContent ? <span>{item.label}</span> : null}
+                  </Link>
+                )
+              }
+
+              if (item.id === 'coverage' || item.id === 'knowledge-base') {
+                return (
+                  <Link
+                    className={linkClassName}
+                    key={item.id}
+                    params={{ projectId: encodeProjectId(currentProjectId) }}
+                    title={showExpandedContent ? undefined : item.label}
+                    to={item.id === 'coverage' ? '/projects/$projectId/coverage' : '/projects/$projectId/knowledge-base'}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    {showExpandedContent ? <span>{item.label}</span> : null}
+                  </Link>
+                )
+              }
+
+              if (item.id === 'code-chat') {
+                return (
+                  <Link
+                    className={linkClassName}
+                    key={item.id}
+                    title={showExpandedContent ? undefined : item.label}
+                    to="/code-chat"
                   >
                     <Icon className="h-4 w-4 shrink-0" />
                     {showExpandedContent ? <span>{item.label}</span> : null}

@@ -64,8 +64,10 @@ import { authedRoute } from '@/routes/authed'
 import { validateSettingsSearch, type SettingsSection } from '@/router/search'
 import type { ProjectSummary, UserProjectAccess } from '@/types'
 
+import { AiAnalysisSection } from '@/components/settings/ai-analysis-section'
+import { AutoIndexingSection } from '@/components/settings/auto-indexing-section'
 import { StorageSection } from '@/components/settings/storage-section'
-import { settingsSections } from '@/config/settings-navigation'
+import { adminSettingsSections, settingsSections } from '@/config/settings-navigation'
 import { loadFrontendExtensions, settingsContributions, type LoadedFrontendExtension } from '@/extensions/registry'
 
 
@@ -108,7 +110,7 @@ type ProjectUserAccessRecord = UserProjectAccess
 const sectionConfig: Record<SettingsSection, SectionConfig> = {
   storage: { description: 'Manage storage for attachments, screenshots, and traces.', icon: Database, note: '', state: 'live', title: 'Storage' },
   'ai-analysis': {
-    description: 'Configure the AI connection and evidence sources used for analysis.',
+    description: 'Configure the language model, repositories, indexing and evidence sources used for analysis.',
     icon: Bot,
     note: '',
     state: 'live',
@@ -122,7 +124,7 @@ const sectionConfig: Record<SettingsSection, SectionConfig> = {
     title: 'API Keys',
   },
   'auto-indexing': {
-    description: 'Configure repository indexing, knowledge-base generation, and coverage evidence.',
+    description: 'Configure automatic indexing and knowledge base generation.',
     icon: RefreshCw,
     note: '',
     state: 'live',
@@ -372,7 +374,7 @@ function SettingsPage() {
             <CardDescription>All settings live under one typed `/settings?section=*` route.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
-            {settingsSections.filter(section => section.id !== 'storage' || user?.role === 'admin').map((section) => {
+            {settingsSections.filter(section => !adminSettingsSections.has(section.id) || user?.role === 'admin').map((section) => {
               const Icon = sectionConfig[section.id].icon
               const isActive = search.section === section.id
 
@@ -492,6 +494,14 @@ function SettingsPage() {
             queryClient={queryClient}
             rerunSettings={rerunSettingsQuery.data}
           />
+        ) : null}
+
+        {search.section === 'ai-analysis' ? (
+          <AiAnalysisSection isAdmin={user?.role === 'admin'} />
+        ) : null}
+
+        {search.section === 'auto-indexing' ? (
+          <AutoIndexingSection isAdmin={user?.role === 'admin'} />
         ) : null}
 
         {search.section === 'storage' ? (
