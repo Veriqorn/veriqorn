@@ -7,8 +7,8 @@
 use crate::{
     server::{
         ai::{
-            auto_index,
-            secrets::{self, Sealer},
+            auto_index, repositories,
+            secrets::{self, REPOSITORIES, Sealer},
         },
         auth::{
             AdminUser, CurrentUser, SessionOnly, admin_required, confirm_admin,
@@ -30,6 +30,9 @@ use axum::{
 };
 use serde_json::{Value, json};
 use tokio_postgres::Transaction;
+
+/// Where Bun kept a second copy of the repositories of the system project.
+const SYSTEM_REPOSITORIES: &str = "aiAnalysisRepositories:default";
 
 const SETTING: &str = "/api/v1/settings/{key}";
 const LOGO: &str = "/api/v1/settings/branding/logo";
@@ -179,6 +182,16 @@ async fn confirm_write(
     Ok(())
 }
 
+/// The setting to read for `stored`. The repositories of the system project can
+/// be in two settings. Without a project, the one in use is meant.
+async fn in_use(state: &ServerState, key: &str, stored: String) -> Result<String, HttpError> {
+    if stored != REPOSITORIES || key != REPOSITORIES {
+        return Ok(stored);
+    }
+    let in_effect = repositories::key_in_effect(state).await?;
+    Ok(in_effect.unwrap_or(stored))
+}
+
 fn invalid(message: &'static str) -> HttpError {
     HttpError::bad_request("SETTING_VALIDATION", message)
 }
@@ -196,6 +209,7 @@ async fn read(
     if !secrets::covers(name(key)) && !open.iter().any(|names| names.contains(&name(key))) {
         session?;
     }
+    let stored = in_use(&state, key, stored).await?;
     let row = state
         .db()
         .await?
@@ -229,12 +243,24 @@ async fn write(
     let value = body
         .get("value")
         .ok_or_else(|| invalid("value is required"))?;
+    // Credentials that the client left out are those of the list that it got.
+    let previous = in_use(&state, key, stored.clone()).await?;
     let mut db = state.db().await?;
     let transaction = db.transaction().await?;
     confirm_write(&transaction, &user, key, &uri).await?;
     if secrets::covers(name(key)) {
-        let sealed = seal(&state, &transaction, name(key), &stored, value).await?;
-        upsert(&transaction, &stored, &sealed.to_string()).await?;
+        let sealed = seal(&state, &transaction, name(key), &previous, value).await?;
+        let sealed = sealed.to_string();
+        upsert(&transaction, &stored, &sealed).await?;
+        if stored == REPOSITORIES {
+            // The other copy follows, or an emptied list would bring it back.
+            transaction
+                .execute(
+                    r#"UPDATE public.settings SET value = $2, "updatedAt" = now() WHERE key = $1"#,
+                    &[&SYSTEM_REPOSITORIES, &sealed],
+                )
+                .await?;
+        }
     } else if let Value::String(raw) = value {
         upsert(&transaction, &stored, raw).await?;
     } else {
@@ -795,5 +821,40 @@ mod tests {
         server
             .data("POST", PATH, &admin, json!({"value": value}))
             .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL, see server/testing.rs"]
+    async fn the_page_shows_and_changes_the_repositories_that_are_indexed() {
+        let ai = AiServer::start(&[], &[]).await;
+        let path = "/api/v1/settings/aiAnalysisRepositories";
+        let web = json!({"id": "web", "url": "https://git.example.test/web"});
+        // What the settings page wrote long ago, and what counts since.
+        let old = json!([{"id": "old", "localPath": "/gone/src"}]);
+        ai.save("aiAnalysisRepositories", old).await;
+        let mut with_token = web.clone();
+        with_token["authType"] = "token".into();
+        with_token["authToken"] = "synthetic-token".into();
+        ai.save(
+            "aiAnalysisRepositories?projectId=default",
+            json!([with_token]),
+        )
+        .await;
+
+        let shown = ai.get(path).await["value"].clone();
+        assert_eq!(shown[0]["id"], "web", "{shown}");
+        assert_eq!(shown[0]["authTokenConfigured"], true);
+
+        // Saving what was shown keeps the credential, in both settings.
+        ai.save("aiAnalysisRepositories", shown).await;
+        for key in ["aiAnalysisRepositories", SYSTEM_REPOSITORIES] {
+            let stored = ai.stored(key).await;
+            assert!(stored.contains("authTokenEncrypted"), "{key}: {stored}");
+        }
+
+        // An emptied list stays empty.
+        ai.save("aiAnalysisRepositories", json!([])).await;
+        assert_eq!(ai.get(path).await["value"], json!([]));
+        assert_eq!(ai.stored(SYSTEM_REPOSITORIES).await, "[]");
     }
 }

@@ -171,19 +171,39 @@ async fn named(
     project: &str,
     entries: impl Fn(&str) -> Result<Vec<Map<String, Value>>, HttpError>,
 ) -> Result<Vec<Repository>, HttpError> {
+    let chosen = in_effect(state, project, entries).await?;
+    Ok(chosen.map(|(_, list)| list).unwrap_or_default())
+}
+
+/// The setting that holds the list in use for the system project. The settings
+/// page shows this one, so that it shows what gets indexed.
+pub async fn key_in_effect(state: &ServerState) -> Result<Option<String>, HttpError> {
+    let entries = |raw: &str| Ok(secrets::without_credentials(REPOSITORIES, raw));
+    let chosen = in_effect(state, DEFAULT_PROJECT_ID, entries).await?;
+    Ok(chosen.map(|(key, _)| key))
+}
+
+/// The list that counts for a project, and the setting that holds it.
+async fn in_effect(
+    state: &ServerState,
+    project: &str,
+    entries: impl Fn(&str) -> Result<Vec<Map<String, Value>>, HttpError>,
+) -> Result<Option<(String, Vec<Repository>)>, HttpError> {
     let keys = project_keys(REPOSITORIES, project);
     let rows = state
         .db()
         .await?
         .query(
-            r#"SELECT value FROM public.settings WHERE key = ANY($1)
+            r#"SELECT key::text, value FROM public.settings WHERE key = ANY($1)
                ORDER BY "updatedAt" DESC, array_position($1, key::text)"#,
             &[&keys],
         )
         .await?;
+    let mut names: Vec<String> = Vec::new();
     let mut lists = Vec::new();
     for row in rows {
-        let entries = entries(row.get(0))?;
+        names.push(row.get(0));
+        let entries = entries(row.get(1))?;
         let mut seen = HashSet::new();
         let repositories: Vec<_> = entries
             .iter()
@@ -197,7 +217,8 @@ async fn named(
         Source::Local(path) => resolve_local(roots, path).is_some(),
         Source::Remote { .. } => true,
     };
-    Ok(choose(lists, project == DEFAULT_PROJECT_ID, is_there))
+    let chosen = choose(&lists, project == DEFAULT_PROJECT_ID, is_there);
+    Ok(chosen.map(|index| (names.swap_remove(index), lists.swap_remove(index))))
 }
 
 /// Picks one of the lists of the settings, which come newest first.
@@ -208,28 +229,26 @@ async fn named(
 /// directories of the older one had gone: then the older one counts only if all of
 /// its local directories are still there, or none of the newer one is.
 fn choose(
-    lists: Vec<Vec<Repository>>,
+    lists: &[Vec<Repository>],
     system: bool,
     is_there: impl Fn(&Repository) -> bool,
-) -> Vec<Repository> {
-    let mut built_in: Vec<Repository> = Vec::new();
-    for repositories in lists {
+) -> Option<usize> {
+    let mut built_in: Option<usize> = None;
+    for (index, repositories) in lists.iter().enumerate() {
         if repositories.is_empty() {
             continue;
         }
         if repositories.iter().all(Repository::is_built_in) {
-            if built_in.is_empty() {
-                built_in = repositories;
-            }
+            built_in = built_in.or(Some(index));
             continue;
         }
-        let replaced =
-            system && built_in.iter().any(&is_there) && !repositories.iter().all(&is_there);
+        let newer_is_there = built_in.is_some_and(|newer| lists[newer].iter().any(&is_there));
+        let replaced = system && newer_is_there && !repositories.iter().all(&is_there);
         if !replaced {
-            return repositories;
+            return Some(index);
         }
     }
-    if system { built_in } else { Vec::new() }
+    built_in.filter(|_| system)
 }
 
 fn is_address(text: &str) -> bool {
@@ -803,8 +822,12 @@ mod tests {
                 Source::Local(path) => there.contains(&path.as_str()),
                 Source::Remote { .. } => true,
             };
-            let chosen = choose(lists, system, is_there);
-            let ids: Vec<_> = chosen.into_iter().map(|repository| repository.id).collect();
+            let chosen = choose(&lists, system, is_there).map(|index| &lists[index]);
+            let ids: Vec<_> = chosen
+                .into_iter()
+                .flatten()
+                .map(|repository| repository.id.as_str())
+                .collect();
             ids.join(" ")
         };
         let all = ["backend/src", "test", "app/src"];
