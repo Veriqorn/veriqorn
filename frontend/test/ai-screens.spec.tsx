@@ -3,10 +3,10 @@ import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { KnowledgeChat } from '@/components/ai/knowledge-chat'
 import { ResultAiAnalysis } from '@/components/ai/result-ai-analysis'
 import { AiAnalysisSection } from '@/components/settings/ai-analysis-section'
 import { ApiError } from '@/lib/api'
-import { CodeChatPage } from '@/routes/code-chat'
 import { CoveragePage } from '@/routes/project-coverage'
 import type { TestResult } from '@/types'
 
@@ -171,46 +171,43 @@ describe('project permissions', () => {
   })
 })
 
-describe('code chat', () => {
+describe('knowledge base chat', () => {
   const stream = (...events: unknown[]) =>
     new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''))
 
-  beforeEach(() => {
-    api.get.mockImplementation(async (path: string) =>
-      data(path.endsWith('/conversations') ? [{ id: 3, title: 'New Chat' }] : []),
-    )
-  })
-
   const ask = async (question: string) => {
-    await render(createElement(CodeChatPage))
-    const open = Array.from(container.querySelectorAll('button')).find((item) => item.textContent === 'New Chat')!
-    await act(async () => open.click())
-    await flush()
     await type(container.querySelector('textarea')!, question)
     await click('Send')
   }
+  const sent = (call: number) => JSON.parse(api.requestRaw.mock.calls[call][1].body as string) as unknown
 
-  it('sends a question and shows the error of the server', async () => {
+  beforeEach(async () => {
+    await render(createElement(KnowledgeChat, { article: 'payments', projectId: 'default' }))
+  })
+
+  it('sends the conversation and the open article with a question', async () => {
+    api.requestRaw.mockImplementation(async () => stream({ content: 'Once.', type: 'chunk' }, { type: 'done' }))
+    await ask('How are cards charged?')
+    await ask('And refunds?')
+
+    expect(api.requestRaw.mock.calls[0][0]).toBe('/api/v1/projects/default/kb/chat-streams')
+    expect(sent(1)).toEqual({
+      article: 'payments',
+      messages: [
+        { content: 'How are cards charged?', role: 'user' },
+        { content: 'Once.', role: 'assistant' },
+        { content: 'And refunds?', role: 'user' },
+      ],
+    })
+    expect(container.textContent).toContain('Once.')
+  })
+
+  it('shows the error of the server and keeps the question', async () => {
     api.requestRaw.mockResolvedValue(stream({ message: 'LLM is not configured', type: 'error' }))
     await ask('Why?')
 
-    expect(api.requestRaw).toHaveBeenCalledWith(
-      '/api/v1/chat/conversations/3/message-streams',
-      expect.objectContaining({ body: JSON.stringify({ content: 'Why?' }), method: 'POST' }),
-    )
     expect(container.textContent).toContain('LLM is not configured')
-    // Not an administrator, so the connection is never asked for.
-    expect(api.get).not.toHaveBeenCalledWith('/api/v1/settings/aiLlmConnection')
-  })
-
-  it('reads the saved messages after the answer and deletes a conversation', async () => {
-    api.requestRaw.mockResolvedValue(stream({ content: 'Because.', type: 'chunk' }, { type: 'done' }))
-    api.delete.mockResolvedValue(null)
-    await ask('Why?')
-
-    const reads = api.get.mock.calls.filter(([path]) => String(path).endsWith('/3/messages'))
-    expect(reads.length).toBeGreaterThan(1)
-    await click('Delete New Chat')
-    expect(api.delete).toHaveBeenCalledWith('/api/v1/chat/conversations/3')
+    expect(container.querySelector('textarea')!.value).toBe('Why?')
+    expect(container.querySelector('[data-testid="chat-message-user"]')).toBeNull()
   })
 })

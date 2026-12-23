@@ -1,9 +1,8 @@
 export interface SidebarNavigationItem {
-  icon: 'BookOpen' | 'LayoutDashboard' | 'MessagesSquare' | 'Rocket' | 'Settings' | 'Shield'
-  id: 'code-chat' | 'coverage' | 'knowledge-base' | 'launches' | 'overview' | 'settings'
+  icon: 'BookOpen' | 'LayoutDashboard' | 'Rocket' | 'Settings' | 'Shield'
+  id: 'coverage' | 'knowledge-base' | 'launches' | 'overview' | 'settings'
   label: string
   to?:
-    | '/code-chat'
     | '/projects/$projectId/coverage'
     | '/projects/$projectId/dashboard'
     | '/projects/$projectId/knowledge-base'
@@ -35,12 +34,6 @@ export const sidebarNavigation: SidebarNavigationItem[] = [
     icon: 'BookOpen',
     label: 'Knowledge Base',
     to: '/projects/$projectId/knowledge-base',
-  },
-  {
-    id: 'code-chat',
-    icon: 'MessagesSquare',
-    label: 'Code Chat',
-    to: '/code-chat',
   },
   {
     id: 'settings',

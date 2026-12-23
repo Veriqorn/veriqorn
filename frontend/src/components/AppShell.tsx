@@ -9,7 +9,6 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
-  MessagesSquare,
   Rocket,
   Settings,
   Shield,
@@ -52,7 +51,6 @@ import { defaultDashboardSearch, defaultLaunchesSearch } from '@/router/search'
 const iconMap = {
   BookOpen,
   LayoutDashboard,
-  MessagesSquare,
   Rocket,
   Settings,
   Shield,
@@ -74,9 +72,6 @@ const resolveShellMeta = (pathname: string, extensionTitle?: string) => {
   }
   if (scopedPath === '/knowledge-base') {
     return { eyebrow: null, title: 'Knowledge Base' }
-  }
-  if (scopedPath === '/code-chat') {
-    return { eyebrow: null, title: 'Code Chat' }
   }
   if (/^\/launches\/[^/]+\/results$/.test(scopedPath)) {
     return { eyebrow: null, title: 'Test results' }
@@ -108,7 +103,7 @@ const isNavigationItemActive = (pathname: string, itemId: string) => {
     return pathname.startsWith('/settings')
   }
 
-  if (itemId === 'coverage' || itemId === 'knowledge-base' || itemId === 'code-chat') {
+  if (itemId === 'coverage' || itemId === 'knowledge-base') {
     return scopedPath === `/${itemId}`
   }
 
@@ -379,20 +374,6 @@ export function AppShell() {
                     params={{ projectId: encodeProjectId(currentProjectId) }}
                     title={showExpandedContent ? undefined : item.label}
                     to={item.id === 'coverage' ? '/projects/$projectId/coverage' : '/projects/$projectId/knowledge-base'}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    {showExpandedContent ? <span>{item.label}</span> : null}
-                  </Link>
-                )
-              }
-
-              if (item.id === 'code-chat') {
-                return (
-                  <Link
-                    className={linkClassName}
-                    key={item.id}
-                    title={showExpandedContent ? undefined : item.label}
-                    to="/code-chat"
                   >
                     <Icon className="h-4 w-4 shrink-0" />
                     {showExpandedContent ? <span>{item.label}</span> : null}

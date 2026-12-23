@@ -3,6 +3,7 @@ import { createRoute, Link, useNavigate } from '@tanstack/react-router'
 import { LoaderCircle, RefreshCw, Sparkles, X } from 'lucide-react'
 import { useState } from 'react'
 
+import { KnowledgeChat } from '@/components/ai/knowledge-chat'
 import { Markdown } from '@/components/ai/markdown'
 import { EmptyState, ErrorState, LoadingState } from '@/components/ai/states'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -161,6 +162,8 @@ export function KnowledgeBasePage({
         <ErrorState error={articles.error} onRetry={() => void articles.refetch()} title="Unable to load articles" />
       ) : null}
       {articles.isLoading ? <LoadingState label="Loading articles…" /> : null}
+
+      {(current?.articleCount ?? list.length) > 0 ? <KnowledgeChat article={selected} projectId={projectId} /> : null}
 
       {categories.data && categories.data.length > 0 ? (
         <div aria-label="Categories" className="flex flex-wrap gap-2" role="group">

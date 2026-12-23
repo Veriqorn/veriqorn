@@ -8,7 +8,7 @@ use crate::server::{
         testing::{AiServer, Directory},
     },
     state::ServerState,
-    testing::{FakeCall, FakeLlm, TestServer},
+    testing::{FakeCall, FakeLlm, TestServer, next_event},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
@@ -481,4 +481,70 @@ async fn a_job_that_bun_left_is_shown_as_ended() {
     assert_eq!(status["isGenerating"], false);
     assert_eq!(status["finishedAt"], "2026-01-02T03:05:00.000Z");
     assert_eq!(status["progress"]["total"], 3);
+}
+
+fn event(data: Option<String>) -> Value {
+    let data = data.expect("the stream ended");
+    serde_json::from_str(data.strip_prefix("data: ").unwrap()).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL, see server/testing.rs"]
+async fn a_question_is_answered_from_the_articles_of_its_project() {
+    let model = FakeLlm::start().await;
+    let (server, admin) = model.serve().await;
+    let shop = create(&server, &admin, "Shop").await;
+    let other = create(&server, &admin, "Other").await;
+    let viewer = member(&server, &admin, "kb-chat@example.test", &shop, "viewer").await;
+    let chat = kb(&shop, "chat-streams");
+    let question = json!({"messages": [{"role": "user", "content": "How are cards charged?"}]});
+
+    let empty = server
+        .refusal("POST", &chat, &viewer, question.clone())
+        .await;
+    assert_eq!(empty, "409 KB_EMPTY");
+    for (project, slug, content) in [
+        (&shop, "overview", "A shop."),
+        (&shop, "payments", "Cards are charged once."),
+        (&other, "secrets", "OTHER-PROJECT-ONLY cards charged"),
+    ] {
+        let sql = format!(
+            r#"INSERT INTO public.kb_article ("projectId", slug, title, category, content, "indexVersion")
+               VALUES ('{project}', '{slug}', '{slug}', 'general', '{content}', 'v1')"#
+        );
+        execute(&server, &sql).await;
+    }
+    // The project of somebody else stays closed.
+    let (status, _) = server
+        .call(
+            "POST",
+            &kb(&other, "chat-streams"),
+            &viewer,
+            question.clone(),
+        )
+        .await;
+    assert!(status.is_client_error(), "{status}");
+
+    let response = server.send("POST", &chat, &viewer, question).await;
+    assert_eq!(response.status(), 200);
+    let mut events = response.into_body();
+    let mut call = model.accept().await;
+    let system = prompt_of(&call, 0);
+    assert!(system.contains("Cards are charged once."), "{system}");
+    assert!(system.find("=== payments ===") < system.find("=== overview ==="));
+    assert!(!system.contains("OTHER-PROJECT-ONLY"), "{system}");
+    assert_eq!(prompt_of(&call, 1), "How are cards charged?");
+
+    call.start_events().await;
+    call.piece("Once.").await;
+    let first = event(next_event(&mut events).await);
+    assert_eq!(first, json!({"type": "chunk", "content": "Once."}));
+    call.done().await;
+    assert_eq!(event(next_event(&mut events).await)["type"], "done");
+    assert_eq!(next_event(&mut events).await, None);
+}
+
+fn prompt_of(call: &FakeCall, message: usize) -> String {
+    let content = &call.body["messages"][message]["content"];
+    content.as_str().unwrap().to_owned()
 }

@@ -48,7 +48,7 @@ export function LlmConnectionCard() {
             </Badge>
           ) : null}
         </div>
-        <CardDescription>Used for failure analysis, follow-up questions, code chat and knowledge base articles.</CardDescription>
+        <CardDescription>Used for failure analysis, follow-up questions, knowledge base articles and questions about them.</CardDescription>
       </CardHeader>
       <CardContent>
         {query.isLoading ? <LoadingState label="Loading the AI connection…" /> : null}
@@ -111,8 +111,8 @@ function LlmConnectionForm({ reload, stored }: { reload: () => Promise<unknown>;
       {!isLlmConfigured(stored) ? (
         <Alert variant="warning">
           <AlertDescription>
-            No language model is configured. Failure analysis falls back to repository evidence only, and code chat and
-            follow-up questions do not answer until a connection is saved.
+            No language model is configured. Failure analysis falls back to repository evidence only, and questions about
+            failures and the knowledge base are not answered until a connection is saved.
           </AlertDescription>
         </Alert>
       ) : null}

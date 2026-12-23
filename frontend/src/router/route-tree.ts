@@ -1,5 +1,4 @@
 import { authedRoute } from '@/routes/authed'
-import { codeChatRoute } from '@/routes/code-chat'
 import { extensionsHostRoute } from '@/routes/extensions-host'
 import { globalDashboardRoute, globalLaunchDetailRoute, globalLaunchesRoute } from '@/routes/global-redirects'
 import { homeRoute } from '@/routes/home'
@@ -29,7 +28,6 @@ const authedRouteTree = authedRoute.addChildren([
   globalLaunchesRoute,
   globalLaunchDetailRoute,
   extensionsHostRoute,
-  codeChatRoute,
   profileRoute,
   settingsRoute,
   projectRouteTree,
