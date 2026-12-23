@@ -71,14 +71,13 @@ jobs:
 
       - name: Scan for common secret patterns
         run: |
-          if rg -n \
-            -g '!LICENSE' \
-            -g '!NOTICE' \
-            -g '!*.lock' \
-            -e 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' \
-            -e 'ghp_[A-Za-z0-9]{20,}' \
-            .; then
-            echo 'Potential secret detected.' >&2
+          # git grep, because the runner has no ripgrep. It exits with 1 only
+          # when it has searched and found nothing.
+          status=0
+          git grep -nIE -e 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -e 'ghp_[A-Za-z0-9]{20,}' \
+            -- . ':(exclude,glob)**/LICENSE' ':(exclude,glob)**/NOTICE' ':(exclude,glob)**/*.lock' || status=$?
+          if [ "$status" -ne 1 ]; then
+            echo 'Potential secret detected, or the scan failed.' >&2
             exit 1
           fi
 
